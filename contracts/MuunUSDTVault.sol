@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-import {ECDSA} from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
-
-interface IERC20Minimal {
-    function balanceOf(address account) external view returns (uint256);
-}
+import { IERC20 } from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import { SafeERC20 } from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
+import { ECDSA } from "@openzeppelin/contracts/utils/cryptography/ECDSA.sol";
 
 /// @title MuunUSDTVault
 /// @notice Prefunded USDT vault for adaptor-signature atomic swaps.
 contract MuunUSDTVault {
+    using SafeERC20 for IERC20;
+
     error NotOwner();
     error ZeroAddress();
     error ZeroAmount();
@@ -19,24 +19,28 @@ contract MuunUSDTVault {
     error ReservationExpired();
     error ReservationNotExpired();
     error InsufficientFreeLiquidity();
-    error TransferFailed();
 
     event Deposited(address indexed from, uint256 amount);
     event Withdrawn(address indexed to, uint256 amount);
     event Locked(bytes32 indexed swapId, address indexed claimant, uint256 amount, uint48 expiry);
-    event Redeemed(bytes32 indexed swapId, address indexed claimant, address indexed recipient, uint256 amount, bool relayed);
+    event Redeemed(
+        bytes32 indexed swapId,
+        address indexed claimant,
+        address indexed recipient,
+        uint256 amount,
+        bool relayed
+    );
     event Refunded(bytes32 indexed swapId, address indexed claimant, uint256 amount);
 
-    bytes32 public constant CLAIM_TYPEHASH = keccak256(
-        "Claim(bytes32 swapId,uint256 amount,address recipient,uint48 expiry)"
-    );
+    bytes32 public constant CLAIM_TYPEHASH =
+        keccak256("Claim(bytes32 swapId,uint256 amount,address recipient,uint48 expiry)");
     bytes32 private constant EIP712_DOMAIN_TYPEHASH = keccak256(
         "EIP712Domain(string name,string version,uint256 chainId,address verifyingContract)"
     );
     bytes32 private constant NAME_HASH = keccak256("Muun USDT Vault");
     bytes32 private constant VERSION_HASH = keccak256("1");
 
-    IERC20Minimal public immutable token;
+    IERC20 public immutable token;
     address public immutable owner;
 
     // Keep this word non-zero even when there are no live reservations.
@@ -47,7 +51,7 @@ contract MuunUSDTVault {
 
     constructor(address token_, address owner_) {
         if (token_ == address(0) || owner_ == address(0)) revert ZeroAddress();
-        token = IERC20Minimal(token_);
+        token = IERC20(token_);
         owner = owner_;
     }
 
@@ -68,7 +72,7 @@ contract MuunUSDTVault {
 
     function deposit(uint256 amount) external {
         if (amount == 0) revert ZeroAmount();
-        _safeTransferFrom(address(token), msg.sender, address(this), amount);
+        token.safeTransferFrom(msg.sender, address(this), amount);
         emit Deposited(msg.sender, amount);
     }
 
@@ -80,11 +84,14 @@ contract MuunUSDTVault {
         uint256 r = reserved();
         if (bal < amount || bal - amount < r) revert InsufficientFreeLiquidity();
 
-        _safeTransfer(address(token), to, amount);
+        token.safeTransfer(to, amount);
         emit Withdrawn(to, amount);
     }
 
-    function lock(bytes32 swapId, address claimant, uint256 amount, uint48 expiry) external onlyOwner {
+    function lock(bytes32 swapId, address claimant, uint256 amount, uint48 expiry)
+        external
+        onlyOwner
+    {
         if (claimant == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
         if (expiry <= block.timestamp) revert InvalidExpiry();
@@ -110,7 +117,7 @@ contract MuunUSDTVault {
 
         address claimant = ECDSA.recover(claimDigest(swapId, amount, recipient, expiry), signature);
         _consumeReservation(swapId, claimant, amount, expiry);
-        _safeTransfer(address(token), recipient, amount);
+        token.safeTransfer(recipient, amount);
         emit Redeemed(swapId, claimant, recipient, amount, true);
     }
 
@@ -120,64 +127,60 @@ contract MuunUSDTVault {
 
         address claimant = msg.sender;
         _consumeReservation(swapId, claimant, amount, expiry);
-        _safeTransfer(address(token), recipient, amount);
+        token.safeTransfer(recipient, amount);
         emit Redeemed(swapId, claimant, recipient, amount, false);
     }
 
-    function refund(bytes32 swapId, address claimant, uint256 amount, uint48 expiry) external onlyOwner {
+    function refund(bytes32 swapId, address claimant, uint256 amount, uint48 expiry)
+        external
+        onlyOwner
+    {
         if (block.timestamp <= expiry) revert ReservationNotExpired();
         _consumeReservation(swapId, claimant, amount, expiry);
         emit Refunded(swapId, claimant, amount);
     }
 
     function isReservation(bytes32 swapId, address claimant, uint256 amount, uint48 expiry)
-        external view returns (bool)
+        external
+        view
+        returns (bool)
     {
         return reservations[swapId] == reservationCommitment(claimant, amount, expiry);
     }
 
     function reservationCommitment(address claimant, uint256 amount, uint48 expiry)
-        public pure returns (bytes32)
+        public
+        pure
+        returns (bytes32)
     {
         return keccak256(abi.encode(claimant, amount, expiry));
     }
 
     function claimDigest(bytes32 swapId, uint256 amount, address recipient, uint48 expiry)
-        public view returns (bytes32)
+        public
+        view
+        returns (bytes32)
     {
-        bytes32 structHash = keccak256(
-            abi.encode(CLAIM_TYPEHASH, swapId, amount, recipient, expiry)
-        );
+        bytes32 structHash =
+            keccak256(abi.encode(CLAIM_TYPEHASH, swapId, amount, recipient, expiry));
         return keccak256(abi.encodePacked("\x19\x01", domainSeparator(), structHash));
     }
 
     function domainSeparator() public view returns (bytes32) {
         return keccak256(
-            abi.encode(EIP712_DOMAIN_TYPEHASH, NAME_HASH, VERSION_HASH, block.chainid, address(this))
+            abi.encode(
+                EIP712_DOMAIN_TYPEHASH, NAME_HASH, VERSION_HASH, block.chainid, address(this)
+            )
         );
     }
 
-    function _consumeReservation(bytes32 swapId, address claimant, uint256 amount, uint48 expiry) internal {
+    function _consumeReservation(bytes32 swapId, address claimant, uint256 amount, uint48 expiry)
+        internal
+    {
         if (reservations[swapId] != reservationCommitment(claimant, amount, expiry)) {
             revert InvalidReservation();
         }
         delete reservations[swapId];
         _reservedPlusOne -= amount;
-    }
-
-    function _safeTransfer(address token_, address to, uint256 amount) internal {
-        (bool ok, bytes memory data) = token_.call(
-            abi.encodeWithSelector(bytes4(keccak256("transfer(address,uint256)")), to, amount)
-        );
-        if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) revert TransferFailed();
-    }
-
-    function _safeTransferFrom(address token_, address from, address to, uint256 amount) internal {
-        (bool ok, bytes memory data) = token_.call(
-            abi.encodeWithSelector(
-                bytes4(keccak256("transferFrom(address,address,uint256)")), from, to, amount
-            )
-        );
-        if (!ok || (data.length != 0 && !abi.decode(data, (bool)))) revert TransferFailed();
     }
 }

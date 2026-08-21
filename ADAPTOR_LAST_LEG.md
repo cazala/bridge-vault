@@ -6,6 +6,47 @@ The previous path sent USDT to the fresh aggregate address `P = T + U`, then swe
 
 Instead, Muun keeps USDT in a prefunded vault. The vault reserves the swap amount against `P`, and once the user derives `p`, they sign a destination-bound claim. Muun can safely relay that signature because it reveals neither `p` nor the BTC-side secret.
 
+## PoC validation status
+
+This last-leg design was implemented and exercised end-to-end on Platåberget Glamsterdam on 2026-08-20. The run validated both the relayed happy path and the zero-ETH EIP-7702 + ERC-4337 emergency exit.
+
+The adaptor/BTC completion was emulated locally, so the measured times below cover only Platåberget transaction inclusion. They are a single congested-devnet sample, not protocol latency guarantees.
+
+### Deployed contracts
+
+| Contract | Address |
+|---|---|
+| EntryPoint v0.9 | [`0x71c413Bb5615797878ca8a0994B1A14Fe71C4071`](https://dora.plataberget.ethpandaops.io/address/0x71c413Bb5615797878ca8a0994B1A14Fe71C4071) |
+| `Simple7702Account` | [`0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07`](https://dora.plataberget.ethpandaops.io/address/0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07) |
+| `MockUSDT` | [`0xf52534062480e6aB51890d1a81c71118B74a1E43`](https://dora.plataberget.ethpandaops.io/address/0xf52534062480e6aB51890d1a81c71118B74a1E43) |
+| `MuunUSDTVault` | [`0x9397F430FAf9aE2760A258579F38F8cC91F9a240`](https://dora.plataberget.ethpandaops.io/address/0x9397F430FAf9aE2760A258579F38F8cC91F9a240) |
+| `RecoveryPaymaster` | [`0xD01F92384cA94EfA95A4D37B9f44b434A3D7Ce95`](https://dora.plataberget.ethpandaops.io/address/0xD01F92384cA94EfA95A4D37B9f44b434A3D7Ce95) |
+
+The canonical v0.9 EntryPoint address had no code on the network, so the PoC deployed the pinned `eth-infinitism/account-abstraction` v0.9.0 implementation. The vault was initialized with `1,000,000 mUSDT`; the paymaster was funded with a `0.1 ETH` EntryPoint deposit.
+
+### Results
+
+| Path | Step | Gas used | UserOp actual gas | Blocks | Approx. chain inclusion |
+|---|---|---:|---:|---:|---:|
+| Happy | `lock` | 147,863 | n/a | 1 | 8.978 s |
+| Happy | `claimBySig` | 167,633 | n/a | 1 | 8.596 s |
+| Recovery | `lock` | 147,851 | n/a | 1 | 18.305 s |
+| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 | 2 | 7.585 s |
+
+The happy path used **315,496 gas** in total. The emergency path used **660,073 outer transaction gas** including its lock. EntryPoint charged the recovery UserOperation **748,686,130,645,707 wei** (`0.000748686130645707 ETH`) to the paymaster.
+
+Each transaction landed within one or two blocks; comparing the local submission time with the inclusion block timestamp gives approximately 8–18 seconds. Testnet RPC polling and receipt-observation delays are excluded from these results.
+
+The live assertions confirmed that:
+
+- both paths transferred exactly `10 mUSDT` to the selected destination;
+- each reservation was deleted and `reserved` returned to its baseline;
+- the emergency claimant had `0 ETH` before and after recovery;
+- no prerequisite claimant transaction was needed;
+- the paymaster deposit decreased, the bundler beneficiary received EntryPoint fees, and the EIP-7702 delegation was installed.
+
+These results support the core design claim: the normal path needs one final token transfer, while the emergency path remains possible without funding the fresh aggregate EOA.
+
 ## Happy path
 
 Muun reserves:
