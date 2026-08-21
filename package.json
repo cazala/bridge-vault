@@ -6,6 +6,7 @@
   "scripts": {
     "build": "node node_modules/@foundry-rs/forge/bin.mjs build",
     "deploy:plataberget": "node node_modules/@foundry-rs/forge/bin.mjs script script/Deploy.s.sol:Deploy --rpc-url plataberget --broadcast --slow --gas-estimate-multiplier 1500",
+    "deploy:paymaster": "node node_modules/@foundry-rs/forge/bin.mjs script script/DeployPaymaster.s.sol:DeployPaymaster --rpc-url plataberget --broadcast --slow --gas-estimate-multiplier 1500",
     "poc": "npm run build && node scripts/run-poc.mjs"
   },
   "license": "MIT",

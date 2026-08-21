@@ -20,20 +20,22 @@ The adaptor/BTC completion was emulated locally, so the measured times below cov
 | `Simple7702Account` | [`0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07`](https://dora.plataberget.ethpandaops.io/address/0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07) |
 | `MockUSDT` | [`0xf52534062480e6aB51890d1a81c71118B74a1E43`](https://dora.plataberget.ethpandaops.io/address/0xf52534062480e6aB51890d1a81c71118B74a1E43) |
 | `MuunUSDTVault` | [`0x9397F430FAf9aE2760A258579F38F8cC91F9a240`](https://dora.plataberget.ethpandaops.io/address/0x9397F430FAf9aE2760A258579F38F8cC91F9a240) |
-| `RecoveryPaymaster` | [`0xD01F92384cA94EfA95A4D37B9f44b434A3D7Ce95`](https://dora.plataberget.ethpandaops.io/address/0xD01F92384cA94EfA95A4D37B9f44b434A3D7Ce95) |
+| `RecoveryPaymaster` | [`0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E`](https://dora.plataberget.ethpandaops.io/address/0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E) |
 
-The canonical v0.9 EntryPoint address had no code on the network, so the PoC deployed the pinned `eth-infinitism/account-abstraction` v0.9.0 implementation. The vault was initialized with `1,000,000 mUSDT`; the paymaster was funded with a `0.1 ETH` EntryPoint deposit.
+The canonical v0.9 EntryPoint address had no code on the network, so the PoC deployed the pinned `eth-infinitism/account-abstraction` v0.9.0 implementation. The vault was initialized with `1,000,000 mUSDT`; the current paymaster was funded with a `0.1 ETH` EntryPoint deposit and allows at most `0.05 ETH` of declared cost per UserOperation.
 
 ### Results
 
 | Path | Step | Gas used | UserOp actual gas | Blocks | Approx. chain inclusion |
 |---|---|---:|---:|---:|---:|
-| Happy | `lock` | 147,863 | n/a | 1 | 8.978 s |
-| Happy | `claimBySig` | 167,633 | n/a | 1 | 8.596 s |
-| Recovery | `lock` | 147,851 | n/a | 1 | 18.305 s |
-| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 | 2 | 7.585 s |
+| Happy | `lock` | 147,863 | n/a | 2 | 15.871 s |
+| Happy | `claimBySig` | 69,713 | n/a | 1 | 9.318 s |
+| Recovery | `lock` | 147,863 | n/a | 2 | 10.803 s |
+| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 | 1 | 8.169 s |
 
-The happy path used **315,496 gas** in total. The emergency path used **660,073 outer transaction gas** including its lock. EntryPoint charged the recovery UserOperation **748,686,130,645,707 wei** (`0.000748686130645707 ETH`) to the paymaster.
+With an already-initialized recipient token balance, the happy path used **217,576 gas** in total. The emergency path used **660,085 outer transaction gas** including its lock. EntryPoint charged the recovery UserOperation **8,099,502,074,902,041 wei** (`0.008099502074902041 ETH`) to the paymaster at the run's higher gas price.
+
+The first run into a zero-balance recipient used `167,633` gas for `claimBySig`; the repeat run used `69,713`. The exact `97,920` gas difference is the Glamsterdam state-growth charge avoided by reusing an initialized recipient token balance slot. The `lock` cost remained essentially unchanged because the PoC creates a fresh reservation slot for every swap.
 
 Each transaction landed within one or two blocks; comparing the local submission time with the inclusion block timestamp gives approximately 8–18 seconds. Testnet RPC polling and receipt-observation delays are excluded from these results.
 

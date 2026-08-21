@@ -1,7 +1,7 @@
 # Platåberget Glamsterdam gas report
 
 Chain ID: `7091047534`
-Run date: `2026-08-20`
+Run date: `2026-08-21`
 
 ## Deployment
 
@@ -11,29 +11,30 @@ Run date: `2026-08-20`
 | Simple7702Account | [`0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07`](https://dora.plataberget.ethpandaops.io/address/0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07) |
 | MockUSDT | [`0xf52534062480e6aB51890d1a81c71118B74a1E43`](https://dora.plataberget.ethpandaops.io/address/0xf52534062480e6aB51890d1a81c71118B74a1E43) |
 | MuunUSDTVault | [`0x9397F430FAf9aE2760A258579F38F8cC91F9a240`](https://dora.plataberget.ethpandaops.io/address/0x9397F430FAf9aE2760A258579F38F8cC91F9a240) |
-| RecoveryPaymaster | [`0xD01F92384cA94EfA95A4D37B9f44b434A3D7Ce95`](https://dora.plataberget.ethpandaops.io/address/0xD01F92384cA94EfA95A4D37B9f44b434A3D7Ce95) |
+| RecoveryPaymaster | [`0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E`](https://dora.plataberget.ethpandaops.io/address/0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E) |
 
 ## Results
 
 | Path | Step | gasUsed | UserOp actual gas | Blocks to confirm | Approx. chain inclusion |
 |---|---|---:|---:|---:|---:|
-| Happy | lock | 147863 | n/a | 1 | 8.978 |
-| Happy | claimBySig | 167633 | n/a | 1 | 8.596 |
-| Recovery | lock | 147851 | n/a | 1 | 18.305 |
-| Recovery | 7702+4337 claimSelf | 512222 | 374343 | 2 | 7.585 |
+| Happy | lock | 147863 | n/a | 2 | 15.871 |
+| Happy | claimBySig | 69713 | n/a | 1 | 9.318 |
+| Recovery | lock | 147863 | n/a | 2 | 10.803 |
+| Recovery | 7702+4337 claimSelf | 512222 | 374343 | 1 | 8.169 |
 
-- Happy path gas: **315496** (lock + claimBySig)
-- Escape-hatch outer gas: **660073** (lock + sponsored 7702/4337 claimSelf)
-- Recovery UserOperation actual gas cost: **748686130645707 wei** (**0.000748686130645707 ETH**)
-- Happy lock-confirmation to claim-confirmation interval: **72 seconds**
+- Happy path gas: **217576** (lock + claimBySig)
+- Escape-hatch outer gas: **660085** (lock + sponsored 7702/4337 claimSelf)
+- Recovery UserOperation actual gas cost: **8099502074902041 wei** (**0.008099502074902041 ETH**)
+- Happy lock-confirmation to claim-confirmation interval: **12 seconds**
+- Happy-path recipient token slot before this run: **already initialized (non-zero balance)**
 
 Transactions:
 
-- Happy lock: [`0xe9cd34d55bce849599d928d32fdaec721389ca7155fce5a45c4bad78cf5e2190`](https://dora.plataberget.ethpandaops.io/tx/0xe9cd34d55bce849599d928d32fdaec721389ca7155fce5a45c4bad78cf5e2190)
-- Happy claim: [`0xa7b46279d523871a85a997f7a80fc0c7b9c4ae8151c17d8f7e5708ebfa7af76e`](https://dora.plataberget.ethpandaops.io/tx/0xa7b46279d523871a85a997f7a80fc0c7b9c4ae8151c17d8f7e5708ebfa7af76e)
-- Recovery lock: [`0x5449049cf99bd2b37ee494a999a691bae315e160d40673fc224fc1d9c7ef4faf`](https://dora.plataberget.ethpandaops.io/tx/0x5449049cf99bd2b37ee494a999a691bae315e160d40673fc224fc1d9c7ef4faf)
-- Recovery `handleOps`: [`0x105681df75ccf70263c7084d28cac4fd844ff6892fefc8be81dff1f1939fa011`](https://dora.plataberget.ethpandaops.io/tx/0x105681df75ccf70263c7084d28cac4fd844ff6892fefc8be81dff1f1939fa011)
-- Recovery UserOperation hash: `0x42f28ce89adb253cfe6d90caff537418eb679b2fe5d03eadc74820090deba78d`
+- Happy lock: [`0xf7c54a387dcb9753f0b9be7165cdda25c5ea1f18f500aaac7cbb716d43aed091`](https://dora.plataberget.ethpandaops.io/tx/0xf7c54a387dcb9753f0b9be7165cdda25c5ea1f18f500aaac7cbb716d43aed091)
+- Happy claim: [`0xd67f584931e441267361bf3624f35ce66f030456eb37eae5f312e2ddee58b679`](https://dora.plataberget.ethpandaops.io/tx/0xd67f584931e441267361bf3624f35ce66f030456eb37eae5f312e2ddee58b679)
+- Recovery lock: [`0xa5e6e204e7196f0206c4ff69c2907fd47c3c078fa5b7a3601e5b17d6dd57c011`](https://dora.plataberget.ethpandaops.io/tx/0xa5e6e204e7196f0206c4ff69c2907fd47c3c078fa5b7a3601e5b17d6dd57c011)
+- Recovery `handleOps`: [`0x330e4f9b30286ed91325fdfc81d4f6ee54689defeaf5a577225c9a47076cd6f1`](https://dora.plataberget.ethpandaops.io/tx/0x330e4f9b30286ed91325fdfc81d4f6ee54689defeaf5a577225c9a47076cd6f1)
+- Recovery UserOperation hash: `0x15c0004f25805d7a0e5b2867429d3d63bd554640b05c6dbf197aacc08a0cf06c`
 
 Validated assertions:
 

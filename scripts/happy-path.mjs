@@ -114,6 +114,7 @@ const reportPath = await writeReport("happy-path.json", {
   claimant: claimant.address,
   recipient,
   amount,
+  recipientTokenBalanceBefore: recipientBefore,
   expiry,
   lock: locked.metric,
   claimBySig: claimed.metric,

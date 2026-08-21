@@ -19,9 +19,9 @@ The deployment below was verified on Platåberget on 2026-08-20 (chain ID `70910
 | `Simple7702Account` | [`0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07`](https://dora.plataberget.ethpandaops.io/address/0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07) |
 | `MockUSDT` | [`0xf52534062480e6aB51890d1a81c71118B74a1E43`](https://dora.plataberget.ethpandaops.io/address/0xf52534062480e6aB51890d1a81c71118B74a1E43) |
 | `MuunUSDTVault` | [`0x9397F430FAf9aE2760A258579F38F8cC91F9a240`](https://dora.plataberget.ethpandaops.io/address/0x9397F430FAf9aE2760A258579F38F8cC91F9a240) |
-| `RecoveryPaymaster` | [`0xD01F92384cA94EfA95A4D37B9f44b434A3D7Ce95`](https://dora.plataberget.ethpandaops.io/address/0xD01F92384cA94EfA95A4D37B9f44b434A3D7Ce95) |
+| `RecoveryPaymaster` | [`0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E`](https://dora.plataberget.ethpandaops.io/address/0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E) |
 
-At deployment, the vault received `1,000,000` 6-decimal mUSDT and the paymaster received a `0.1 ETH` EntryPoint deposit.
+At deployment, the vault received `1,000,000` 6-decimal mUSDT. The current paymaster has a `0.1 ETH` EntryPoint deposit and a `0.05 ETH` maximum declared cost per UserOperation.
 
 ## Measured results
 
@@ -29,17 +29,19 @@ These are observed receipt and EntryPoint-event values from one live run, not es
 
 | Path | Step | Gas used | UserOp actual gas | Blocks | Approx. chain inclusion |
 |---|---|---:|---:|---:|---:|
-| Happy | `lock` | 147,863 | n/a | 1 | 8.978 s |
-| Happy | `claimBySig` | 167,633 | n/a | 1 | 8.596 s |
-| Recovery | `lock` | 147,851 | n/a | 1 | 18.305 s |
-| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 | 2 | 7.585 s |
+| Happy | `lock` | 147,863 | n/a | 2 | 15.871 s |
+| Happy | `claimBySig` | 69,713 | n/a | 1 | 9.318 s |
+| Recovery | `lock` | 147,863 | n/a | 2 | 10.803 s |
+| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 | 1 | 8.169 s |
 
-- Happy-path total: **315,496 gas**.
-- Emergency-path total, including its lock: **660,073 outer transaction gas**.
-- Paymaster charge for the recovery UserOperation: **748,686,130,645,707 wei** (`0.000748686130645707 ETH`).
-- Happy lock-confirmation to claim-confirmation interval: **72 seconds**.
+- Happy-path total with an already-initialized recipient token balance: **217,576 gas**.
+- Emergency-path total, including its lock: **660,085 outer transaction gas**.
+- Paymaster charge for the recovery UserOperation: **8,099,502,074,902,041 wei** (`0.008099502074902041 ETH`).
+- Happy lock-confirmation to claim-confirmation interval: **12 seconds**.
 - The emergency claimant held **0 ETH before and after**, while the paymaster paid gas and the bundler beneficiary received the EntryPoint fees.
 - Both paths delivered exactly `10 mUSDT`, deleted the reservation and returned aggregate reserved liquidity to its baseline.
+
+The first run into a zero-balance recipient used `167,633` gas for `claimBySig`; this repeat run used `69,713`. The exact `97,920` gas difference is the Glamsterdam state-growth charge avoided when the recipient's token balance slot is already initialized. The `lock` cost remained essentially unchanged because each swap still creates a fresh reservation slot.
 
 The transactions were included in the expected one or two blocks, approximately 8–18 seconds after submission according to the blocks' timestamps. Approximate inclusion uses the local submission clock and block timestamp and is therefore subject to clock skew. Testnet RPC polling and receipt-observation delays are excluded from the results.
 

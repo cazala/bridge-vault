@@ -39,7 +39,7 @@ contract Deploy is Script {
         address configuredEntryPoint = vm.envOr("ENTRY_POINT_ADDRESS", CANONICAL_ENTRY_POINT);
         uint256 vaultLiquidity = vm.envOr("INITIAL_VAULT_LIQUIDITY", uint256(1_000_000e6));
         uint256 paymasterDeposit = vm.envOr("INITIAL_PAYMASTER_DEPOSIT", uint256(0.1 ether));
-        uint256 maxCostPerUserOp = vm.envOr("MAX_COST_PER_USER_OP", uint256(0.01 ether));
+        uint256 maxCostPerUserOp = vm.envOr("MAX_COST_PER_USER_OP", uint256(0.05 ether));
 
         require(owner != address(0), "MUUN_OWNER is zero");
         require(vaultLiquidity != 0, "INITIAL_VAULT_LIQUIDITY is zero");

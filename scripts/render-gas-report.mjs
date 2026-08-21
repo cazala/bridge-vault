@@ -53,6 +53,7 @@ ${row("Recovery", "7702+4337 claimSelf", recovery.recovery, recovery.recovery.ac
 - Escape-hatch outer gas: **${recoveryTotal}** (lock + sponsored 7702/4337 claimSelf)
 - Recovery UserOperation actual gas cost: **${recovery.recovery.actualGasCost} wei** (**${formatEther(BigInt(recovery.recovery.actualGasCost))} ETH**)
 - Happy lock-confirmation to claim-confirmation interval: **${happy.lockConfirmationToClaimConfirmationSeconds} seconds**
+- Happy-path recipient token slot before this run: **${BigInt(happy.recipientTokenBalanceBefore ?? 0) === 0n ? "new (zero balance)" : "already initialized (non-zero balance)"}**
 
 Transactions:
 

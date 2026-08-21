@@ -54,19 +54,63 @@ const [entryPointCode] = await Promise.all([
   assertContract(publicClient, accountImplementation, "Simple7702Account"),
 ]);
 
-const [owner, paymasterVault, paymasterEntryPoint, implementationEntryPoint, claimantEthBefore] =
+const [
+  owner,
+  paymasterVault,
+  paymasterEntryPoint,
+  implementationEntryPoint,
+  claimantEthBefore,
+  feeEstimate,
+  maxCostCap,
+  availableDeposit,
+] =
   await Promise.all([
     publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName: "owner" }),
     publicClient.readContract({ address: paymasterAddress, abi: paymasterAbi, functionName: "vault" }),
     publicClient.readContract({ address: paymasterAddress, abi: paymasterAbi, functionName: "entryPoint" }),
     publicClient.readContract({ address: accountImplementation, abi: accountAbi, functionName: "entryPoint" }),
     publicClient.getBalance({ address: claimant.address }),
+    publicClient.estimateFeesPerGas(),
+    publicClient.readContract({
+      address: paymasterAddress,
+      abi: paymasterAbi,
+      functionName: "maxCostPerUserOp",
+    }),
+    publicClient.readContract({
+      address: entryPointAddress,
+      abi: entryPointAbi,
+      functionName: "balanceOf",
+      args: [paymasterAddress],
+    }),
   ]);
 if (getAddress(owner) !== muun.address) throw new Error("MUUN_PRIVATE_KEY does not control vault owner");
 if (getAddress(paymasterVault) !== vaultAddress) throw new Error("paymaster is configured for another vault");
 if (getAddress(paymasterEntryPoint) !== entryPointAddress) throw new Error("paymaster EntryPoint mismatch");
 if (getAddress(implementationEntryPoint) !== entryPointAddress) throw new Error("account EntryPoint mismatch");
 if (claimantEthBefore !== 0n) throw new Error("recovery claimant must hold exactly zero ETH");
+
+const verificationGas = bigintEnv("RECOVERY_VERIFICATION_GAS_LIMIT", 350_000n);
+const callGas = bigintEnv("RECOVERY_CALL_GAS_LIMIT", 350_000n);
+const paymasterVerificationGas = bigintEnv("PAYMASTER_VERIFICATION_GAS_LIMIT", 350_000n);
+const preVerificationGas = bigintEnv("PRE_VERIFICATION_GAS", 100_000n);
+const maxPriorityFeePerGas = bigintEnv(
+  "MAX_PRIORITY_FEE_PER_GAS",
+  feeEstimate.maxPriorityFeePerGas ?? 1_000_000_000n,
+);
+const maxFeePerGas = bigintEnv("MAX_FEE_PER_GAS", feeEstimate.maxFeePerGas ?? maxPriorityFeePerGas);
+const declaredMaxCost =
+  (verificationGas + callGas + paymasterVerificationGas + preVerificationGas) * maxFeePerGas;
+if (declaredMaxCost > maxCostCap) {
+  throw new Error(
+    `declared UserOperation maxCost ${declaredMaxCost} wei exceeds paymaster cap ${maxCostCap} wei; ` +
+      "deploy a paymaster with a higher MAX_COST_PER_USER_OP or lower the gas/fee envelope",
+  );
+}
+if (availableDeposit <= declaredMaxCost) {
+  throw new Error(
+    `paymaster deposit ${availableDeposit} wei does not exceed UserOperation maxCost ${declaredMaxCost} wei`,
+  );
+}
 
 const latestBlock = await publicClient.getBlock();
 const expiry = latestBlock.timestamp + ttl;
@@ -92,8 +136,7 @@ const locked = await sendAndMeasure(publicClient, () =>
   }),
 );
 
-const [feeEstimate, userOpNonce, authorizationNonce, maxCostCap, depositBefore] = await Promise.all([
-  publicClient.estimateFeesPerGas(),
+const [userOpNonce, authorizationNonce, depositBefore] = await Promise.all([
   publicClient.readContract({
     address: entryPointAddress,
     abi: entryPointAbi,
@@ -102,27 +145,12 @@ const [feeEstimate, userOpNonce, authorizationNonce, maxCostCap, depositBefore] 
   }),
   publicClient.getTransactionCount({ address: claimant.address, blockTag: "pending" }),
   publicClient.readContract({
-    address: paymasterAddress,
-    abi: paymasterAbi,
-    functionName: "maxCostPerUserOp",
-  }),
-  publicClient.readContract({
     address: entryPointAddress,
     abi: entryPointAbi,
     functionName: "balanceOf",
     args: [paymasterAddress],
   }),
 ]);
-
-const verificationGas = bigintEnv("RECOVERY_VERIFICATION_GAS_LIMIT", 350_000n);
-const callGas = bigintEnv("RECOVERY_CALL_GAS_LIMIT", 350_000n);
-const paymasterVerificationGas = bigintEnv("PAYMASTER_VERIFICATION_GAS_LIMIT", 350_000n);
-const preVerificationGas = bigintEnv("PRE_VERIFICATION_GAS", 100_000n);
-const maxPriorityFeePerGas = bigintEnv(
-  "MAX_PRIORITY_FEE_PER_GAS",
-  feeEstimate.maxPriorityFeePerGas ?? 1_000_000_000n,
-);
-const maxFeePerGas = bigintEnv("MAX_FEE_PER_GAS", feeEstimate.maxFeePerGas ?? maxPriorityFeePerGas);
 
 const pack128 = (high, low) => concatHex([toHex(high, { size: 16 }), toHex(low, { size: 16 })]);
 const innerCall = encodeFunctionData({
@@ -142,10 +170,6 @@ const paymasterAndData = concatHex([
 ]);
 const accountGasLimits = pack128(verificationGas, callGas);
 const gasFees = pack128(maxPriorityFeePerGas, maxFeePerGas);
-const declaredMaxCost =
-  (verificationGas + callGas + paymasterVerificationGas + preVerificationGas) * maxFeePerGas;
-if (declaredMaxCost > maxCostCap) throw new Error("declared UserOperation maxCost exceeds paymaster cap");
-if (depositBefore <= declaredMaxCost) throw new Error("paymaster deposit does not exceed UserOperation maxCost");
 
 const userOp = {
   sender: claimant.address,
@@ -255,6 +279,7 @@ const reportPath = await writeReport("recovery-path.json", {
   bundler: bundler.address,
   beneficiary,
   amount,
+  recipientTokenBalanceBefore: recipientTokenBefore,
   expiry,
   lock: locked.metric,
   recovery: {
