@@ -107,7 +107,7 @@ if (recipientAfter - recipientBefore !== amount) throw new Error("recipient mUSD
 if (reservedAfter !== reservedBefore) throw new Error("reserved total did not return to its initial value");
 if (reservationAfter !== ZERO_BYTES32) throw new Error("reservation was not deleted");
 
-const reportPath = await writeReport("happy-path.json", {
+const reportPath = await writeReport("eth-happy-path.json", {
   network: "Platåberget Glamsterdam",
   chainId: await publicClient.getChainId(),
   swapId,

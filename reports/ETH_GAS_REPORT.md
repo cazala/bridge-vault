@@ -1,4 +1,4 @@
-# Platåberget Glamsterdam gas report
+# Platåberget Glamsterdam gas report (Ethereum)
 
 Chain ID: `7091047534`
 Run date: `2026-08-25`

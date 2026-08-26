@@ -6,8 +6,8 @@ import { formatEther } from "viem";
 
 const readJson = async (name) => JSON.parse(await readFile(resolve("reports", name), "utf8"));
 const [happy, recovery] = await Promise.all([
-  readJson("happy-path.json"),
-  readJson("recovery-path.json"),
+  readJson("eth-happy-path.json"),
+  readJson("eth-recovery-path.json"),
 ]);
 
 const approximateInclusion = (metric) =>
@@ -25,7 +25,7 @@ const addressRow = (name, envName) => {
   return `| ${name} | [\`${address}\`](${explorer}/address/${address}) |`;
 };
 const transaction = (hash) => `[\`${hash}\`](${explorer}/tx/${hash})`;
-const markdown = `# Platåberget Glamsterdam gas report
+const markdown = `# Platåberget Glamsterdam gas report (Ethereum)
 
 Chain ID: \`${happy.chainId}\`
 Run date: \`${happy.lock.submittedAt.slice(0, 10)}\`
@@ -76,6 +76,6 @@ Approximate chain inclusion is derived from the local submission clock and the i
 The BTC/adaptor completion in the happy-path run was emulated locally and is not reported as BTC latency. Deployment, initial vault funding, and paymaster funding are excluded from per-swap gas.
 `;
 
-const output = resolve("reports", "GAS_REPORT.md");
+const output = resolve("reports", "ETH_GAS_REPORT.md");
 await writeFile(output, markdown);
 console.log(`Wrote ${output}`);

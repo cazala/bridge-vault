@@ -5,12 +5,16 @@
   "type": "module",
   "scripts": {
     "build": "node node_modules/@foundry-rs/forge/bin.mjs build",
+    "build:tron": "node node_modules/@foundry-rs/forge/bin.mjs build --root tron",
     "deploy:plataberget": "node node_modules/@foundry-rs/forge/bin.mjs script script/Deploy.s.sol:Deploy --rpc-url plataberget --broadcast --slow --gas-estimate-multiplier 1500",
     "deploy:paymaster": "node node_modules/@foundry-rs/forge/bin.mjs script script/DeployPaymaster.s.sol:DeployPaymaster --rpc-url plataberget --broadcast --slow --gas-estimate-multiplier 1500",
-    "poc": "npm run build && node scripts/run-poc.mjs"
+    "deploy:tron": "npm run build:tron && node scripts/tron/deploy.mjs",
+    "poc:eth": "npm run build && node scripts/run-poc.mjs",
+    "poc:tron": "npm run build:tron && node scripts/tron/run-poc.mjs && node scripts/tron/render-gas-report.mjs",
+    "accounts:tron": "node scripts/tron/gen-accounts.mjs"
   },
   "license": "MIT",
-  "description": "Muun prefunded USDT bridge vault and ERC-4337/EIP-7702 recovery PoC",
+  "description": "Muun prefunded USDT bridge vault: Ethereum (4337/7702) and TRON (native energy sponsorship) last-leg PoCs",
   "dependencies": {
     "@openzeppelin/contracts": "5.4.0",
     "account-abstraction": "github:eth-infinitism/account-abstraction#v0.9.0",
@@ -19,6 +23,8 @@
   },
   "devDependencies": {
     "@foundry-rs/forge": "1.7.1",
-    "forge-std": "github:foundry-rs/forge-std#v1.10.0"
+    "forge-std": "github:foundry-rs/forge-std#v1.10.0",
+    "tronbox": "^4.10.0",
+    "tronweb": "^6.4.0"
   }
 }

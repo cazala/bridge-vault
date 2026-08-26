@@ -1,97 +1,124 @@
 # Muun bridge vault PoC
 
-Minimal Foundry PoC for measuring two USDT delivery paths on Platåberget Glamsterdam:
+Foundry + TronWeb PoC measuring the **last leg** of an adaptor-signature atomic swap —
+how USDT actually reaches the user once the BTC side resolves — on two chains:
 
-1. Happy path: `lock` followed by a relayed EIP-712 `claimBySig`.
-2. Emergency path: `lock` followed by a zero-ETH EIP-7702 + ERC-4337 `claimSelf`, sponsored by `RecoveryPaymaster`.
+| | Ethereum (Platåberget Glamsterdam) | TRON (Nile) |
+|---|---|---|
+| Happy path | `lock`, then a relayed EIP-712 `claimBySig` | `lock`, then a relayed TIP-712 `claimBySig` |
+| Emergency exit | zero-ETH EIP-7702 + ERC-4337 `claimSelf`, sponsored by `RecoveryPaymaster` | zero-TRX call through `SponsoredClaimGateway`, deployed at `consume_user_resource_percent = 0` |
+| Who can trigger the exit | the claimant, via a bundler | **anyone**, at zero cost |
 
-The adaptor-signature protocol itself is emulated. The report does not present that step as BTC latency.
+The adaptor-signature protocol itself is emulated on both chains; neither report presents
+that step as BTC latency.
 
-The last-leg design and security rationale are documented in [`ADAPTOR_LAST_LEG.md`](ADAPTOR_LAST_LEG.md).
+The design and security rationale for both chains is in [`LAST_LEG.md`](LAST_LEG.md) —
+Part 1 Ethereum, Part 2 TRON.
 
-## Live PoC deployment
+## Results
 
-The deployment below was verified on Platåberget on 2026-08-20 (chain ID `7091047534`). Platåberget did not have code at the canonical ERC-4337 v0.9 EntryPoint address, so the deployment includes the pinned v0.9.0 EntryPoint used by this PoC.
+Generated reports, one per chain, written to separate files:
 
-| Contract | Address |
-|---|---|
-| EntryPoint v0.9 | [`0x71c413Bb5615797878ca8a0994B1A14Fe71C4071`](https://dora.plataberget.ethpandaops.io/address/0x71c413Bb5615797878ca8a0994B1A14Fe71C4071) |
-| `Simple7702Account` | [`0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07`](https://dora.plataberget.ethpandaops.io/address/0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07) |
-| `MockUSDT` | [`0xf52534062480e6aB51890d1a81c71118B74a1E43`](https://dora.plataberget.ethpandaops.io/address/0xf52534062480e6aB51890d1a81c71118B74a1E43) |
-| `MuunUSDTVault` | [`0x9397F430FAf9aE2760A258579F38F8cC91F9a240`](https://dora.plataberget.ethpandaops.io/address/0x9397F430FAf9aE2760A258579F38F8cC91F9a240) |
-| `RecoveryPaymaster` | [`0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E`](https://dora.plataberget.ethpandaops.io/address/0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E) |
+- [`reports/ETH_GAS_REPORT.md`](reports/ETH_GAS_REPORT.md)
+- [`reports/TRON_GAS_REPORT.md`](reports/TRON_GAS_REPORT.md)
 
-At deployment, the vault received `1,000,000` 6-decimal mUSDT. The current paymaster has a `0.1 ETH` EntryPoint deposit and a `0.05 ETH` maximum declared cost per UserOperation.
+### Ethereum, in gas
 
-## Measured results
+| Path | Step | Gas used | UserOp actual gas |
+|---|---|---:|---:|
+| Happy | `lock` | 147,863 | n/a |
+| Happy | `claimBySig` (warm recipient) | 69,713 | n/a |
+| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 |
 
-These are observed receipt and EntryPoint-event values from one live run, not estimates:
+Happy-path total with an initialized recipient balance: **217,576 gas**. The first
+delivery into a zero-balance recipient cost `167,633` for `claimBySig` against `69,713`
+on repeat — a `97,920` Glamsterdam state-growth charge. The emergency claimant held
+**0 ETH before and after**.
 
-| Path | Step | Gas used | UserOp actual gas | Blocks | Approx. chain inclusion |
-|---|---|---:|---:|---:|---:|
-| Happy | `lock` | 147,863 | n/a | 2 | 15.871 s |
-| Happy | `claimBySig` | 69,713 | n/a | 1 | 9.318 s |
-| Recovery | `lock` | 147,863 | n/a | 2 | 10.803 s |
-| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 | 1 | 8.169 s |
+### TRON, in energy
 
-- Happy-path total with an already-initialized recipient token balance: **217,576 gas**.
-- Emergency-path total, including its lock: **660,085 outer transaction gas**.
-- Paymaster charge for the recovery UserOperation: **8,099,502,074,902,041 wei** (`0.008099502074902041 ETH`).
-- Happy lock-confirmation to claim-confirmation interval: **12 seconds**.
-- The emergency claimant held **0 ETH before and after**, while the paymaster paid gas and the bundler beneficiary received the EntryPoint fees.
-- Both paths delivered exactly `10 mUSDT`, deleted the reservation and returned aggregate reserved liquidity to its baseline.
+| Path | Step | Energy | Paid by |
+|---|---|---:|---|
+| Happy | `lock` | 29,326 | Muun |
+| Happy | `claimBySig` (cold recipient) | 47,335 | Muun |
+| Happy | `claimBySig` (warm recipient) | 32,335 | Muun |
+| Recovery | `gateway.claim` (cold recipient) | 48,405 | **the sponsor's staked Energy** |
 
-The first run into a zero-balance recipient used `167,633` gas for `claimBySig`; this repeat run used `69,713`. The exact `97,920` gas difference is the Glamsterdam state-growth charge avoided when the recipient's token balance slot is already initialized. The `lock` cost remained essentially unchanged because each swap still creates a fresh reservation slot.
+Muun's warm happy path costs **7.1481 TRX** all-in (Energy at 100 sun plus 982 bytes of
+Bandwidth at 1,000 sun, both burned outright because the relayer holds no stake). The recipient
+state-growth delta is **15,000 Energy**, matched exactly by a simulated transfer on the
+real Nile USDT contract (29,650 cold vs 14,650 warm). The gateway hop adds ~1,070 Energy
+over calling the vault directly.
 
-The transactions were included in the expected one or two blocks, approximately 8–18 seconds after submission according to the blocks' timestamps. Approximate inclusion uses the local submission clock and block timestamp and is therefore subject to clock skew. Testnet RPC polling and receipt-observation delays are excluded from the results.
-
-See [`reports/GAS_REPORT.md`](reports/GAS_REPORT.md) for the generated summary.
+The recovery claim was broadcast by a freshly activated account holding **0 TRX before and
+after**, which is not the claimant — it spent 571 of its 600 free daily Bandwidth and
+**zero TRX in fees**. The claimant `P` signed the claim and never transacted at all.
 
 ## Setup
-
-Install the pinned dependencies:
 
 ```sh
 npm ci
 cp .env.example .env
 ```
 
-The example environment contains the public addresses for the live PoC deployment. To run against it, provide the private key controlling its configured Muun owner and a faucet-funded test bundler. To deploy a fresh instance, provide faucet-funded deployer, Muun owner/relayer and test-bundler accounts, then replace the example deployment addresses with the new output. Never commit `.env`.
+### Ethereum
 
-The deployment script checks the canonical v0.9 EntryPoint address for code. If it is empty, it deploys the pinned `eth-infinitism/account-abstraction` v0.9.0 EntryPoint instead.
-
-```sh
-npm run deploy:plataberget
-```
-
-Copy the five printed deployment addresses into `.env`. In particular, replace `ENTRY_POINT_ADDRESS` when the script deploys a non-canonical EntryPoint.
-
-## Run both measurements
-
-Set `RECIPIENT_ADDRESS` and `RECOVERY_RECIPIENT_ADDRESS`, then run:
+Provide a faucet-funded deployer, Muun owner/relayer and test bundler in `.env`, then:
 
 ```sh
-npm run poc
+npm run deploy:plataberget   # prints the five addresses to copy into .env
+npm run poc:eth
 ```
 
-The runner:
+The deploy script checks the canonical v0.9 EntryPoint for code and deploys the pinned
+`eth-infinitism/account-abstraction` v0.9.0 EntryPoint if it is empty, so remember to
+replace `ENTRY_POINT_ADDRESS`.
 
-- generates fresh aggregate claimants in memory unless claimant keys are explicitly supplied;
-- asserts the recovery claimant has zero ETH;
-- submits and times `lock` and `claimBySig`;
-- creates the EIP-7702 authorization and signed packed UserOperation;
-- submits `EntryPoint.handleOps` from the faucet-funded test bundler;
-- verifies token delivery, reservation deletion, zero claimant ETH, paymaster debit, bundler reimbursement, and installed delegation;
-- writes raw results to ignored JSON files in `reports/` and the final table to `reports/GAS_REPORT.md`.
+### TRON
 
-Deployment, initial vault funding, and paymaster funding are kept separate from per-swap gas.
+```sh
+npm run accounts:tron        # generates .env.nile (gitignored, mode 600)
+```
+
+Fund the printed `DEPLOYER` and `ENERGY_SPONSOR` addresses at
+[nileex.io](https://nileex.io/join/getJoinPage). The sponsor needs the larger share: its
+staked TRX is what pays for every sponsored recovery claim, and at Nile's ~74 Energy per
+staked TRX a claim needs roughly 650 TRX of stake behind it.
+
+```sh
+npm run deploy:tron
+npm run poc:tron
+```
+
+Optionally set `TRON_GRID_API_KEY` in `.env`. Nile answers unauthenticated requests, but
+TronGrid's free tier allows 15 QPS with a key and throttles harder without one.
+
+## What the TRON runner does
+
+- seeds the vault, then generates **fresh** recipients and claimants per run, so the
+  cold/warm measurement stays repeatable;
+- runs the happy path twice into the same recipient to isolate the state-growth delta;
+- mints a fresh zero-TRX relay account per run — a contract call costs 571 of the 600 free
+  daily Bandwidth, so a reused account only gets one attempt per 24 hours;
+- **preflights the sponsor's Energy** before broadcasting the recovery claim, waiting for
+  regeneration if needed, because a wasted broadcast would burn the relay's whole daily
+  Bandwidth quota;
+- asserts delivery, reservation cleanup, `reserved()` baseline, zero relay TRX before and
+  after, that the claim's Energy came from `origin_energy_usage`, and that the happy path
+  was *not* sponsored;
+- cross-checks the token's Energy profile against a simulated transfer on the real Nile
+  USDT contract.
 
 ## Pinned stack
 
-- Solidity 0.8.28
-- Foundry 1.7.1, Prague EVM
-- OpenZeppelin Contracts 5.4.0
-- `eth-infinitism/account-abstraction` v0.9.0
-- viem 2.33.3
+| | Ethereum | TRON |
+|---|---|---|
+| Solidity | 0.8.28, Prague EVM | 0.8.24, Paris EVM (TRON's compiler trails upstream) |
+| Toolchain | Foundry 1.7.1 | Foundry for compilation, TronWeb 6 for deployment and calls |
+| Libraries | OpenZeppelin 5.4.0, `account-abstraction` v0.9.0 | OpenZeppelin 5.4.0 (shared) |
+| Client | viem 2.33.3 | tronweb, viem for TIP-712 signing |
+
+TRON contracts build from `tron/` with their own `foundry.toml`, because the Ethereum
+profile's Prague target and 0.8.28 compiler are both ahead of what the TVM accepts.
 
 These contracts are reference/PoC code and are not audited for production use.

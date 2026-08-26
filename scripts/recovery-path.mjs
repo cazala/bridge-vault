@@ -270,7 +270,7 @@ if (sponsoredCost !== userOpEvent.args.actualGasCost) throw new Error("paymaster
 if (beneficiaryCredit !== sponsoredCost) throw new Error("beneficiary did not receive EntryPoint fees");
 if ((codeAfter ?? "0x").toLowerCase() !== expectedDelegation) throw new Error("7702 delegation code mismatch");
 
-const reportPath = await writeReport("recovery-path.json", {
+const reportPath = await writeReport("eth-recovery-path.json", {
   network: "Platåberget Glamsterdam",
   chainId: await publicClient.getChainId(),
   swapId,

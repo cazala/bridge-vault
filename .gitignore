@@ -7,3 +7,6 @@ out/
 broadcast/
 reports/*.json
 node_modules
+tron/out/
+tron/cache/
+reports/*.log
