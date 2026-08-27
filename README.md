@@ -12,8 +12,10 @@ how USDT actually reaches the user once the BTC side resolves — on two chains:
 The adaptor-signature protocol itself is emulated on both chains; neither report presents
 that step as BTC latency.
 
-The design and security rationale for both chains is in [`LAST_LEG.md`](LAST_LEG.md) —
-Part 1 Ethereum, Part 2 TRON.
+The design and security rationale for both chains is in [`LAST_LEG.md`](LAST_LEG.md).
+`npm run notion` regenerates `LAST_LEG_NOTION.md` from it — a self-contained edition for
+Notion, with in-page anchors flattened (Notion's Markdown import does not resolve them),
+repo-relative links removed, and the generated reports inlined as an appendix.
 
 ## Results
 
@@ -21,6 +23,8 @@ Generated reports, one per chain, written to separate files:
 
 - [`reports/ETH_GAS_REPORT.md`](reports/ETH_GAS_REPORT.md)
 - [`reports/TRON_GAS_REPORT.md`](reports/TRON_GAS_REPORT.md)
+- [`reports/COST_REPORT.md`](reports/COST_REPORT.md) — the same work priced in USD, from
+  live market data (`npm run costs`)
 
 ### Ethereum, in gas
 

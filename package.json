@@ -11,7 +11,9 @@
     "deploy:tron": "npm run build:tron && node scripts/tron/deploy.mjs",
     "poc:eth": "npm run build && node scripts/run-poc.mjs",
     "poc:tron": "npm run build:tron && node scripts/tron/run-poc.mjs && node scripts/tron/render-gas-report.mjs",
-    "accounts:tron": "node scripts/tron/gen-accounts.mjs"
+    "accounts:tron": "node scripts/tron/gen-accounts.mjs",
+    "costs": "node scripts/cost-report.mjs && node scripts/cost-summary.mjs && node scripts/notion-doc.mjs",
+    "notion": "node scripts/notion-doc.mjs"
   },
   "license": "MIT",
   "description": "Muun prefunded USDT bridge vault: Ethereum (4337/7702) and TRON (native energy sponsorship) last-leg PoCs",

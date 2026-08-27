@@ -1,8 +1,8 @@
 # Adaptor-signature delivery through a prefunded USDT vault
 
-The adaptor-signature atomic swap is unchanged by anything in this document. What is
-specified here is only its **last leg**: how USDT actually reaches the user once the
-BTC side resolves, on Ethereum and on TRON.
+The adaptor-signature atomic swap is unchanged by anything here. What this specifies is
+only its **last leg**: how USDT actually reaches the user once the BTC side resolves, on
+Ethereum and on TRON.
 
 Both chains share one design. Muun keeps USDT in a prefunded vault; the vault reserves
 the swap amount against the fresh aggregate address `P = T + U`; and once the user
@@ -10,10 +10,10 @@ derives `p = t + u` they sign a destination-bound claim that Muun can safely rel
 because it reveals neither `p` nor the BTC-side secret. The normal last leg is therefore
 **one USDT transfer**, with no funding of `P` and no sweep.
 
-The chains diverge only on the **emergency exit** - what the user can do if Muun
-disappears after the BTC side resolves. Ethereum uses EIP-7702 plus ERC-4337 with a
-dedicated paymaster. TRON has neither, but has something better suited: sponsorship is a
-native property of its resource model rather than a contract-level convention.
+They diverge only on the **emergency exit** — what the user can do if Muun disappears after
+the BTC side resolves. Ethereum uses EIP-7702 plus ERC-4337 with a dedicated paymaster. TRON
+has neither, but has something better suited: sponsorship is a native property of its
+resource model rather than a contract-level convention.
 
 | | Ethereum | TRON |
 |---|---|---|
@@ -25,19 +25,43 @@ native property of its resource model rather than a contract-level convention.
 | Sponsor prefunds | ETH deposit in EntryPoint | TRX staked for Energy on the gateway's origin account |
 | Sponsor's worst-case loss | ETH from the deposit | Energy only - staked TRX is never burned |
 | Third parties needed at claim time | a bundler | none |
-| Emergency claimant needs | nothing | an activated account (~1.1 TRX, once) |
+| Emergency claimant needs | nothing | one activated relay account, 1.1 TRX once per user |
 
-Reports: [`reports/ETH_GAS_REPORT.md`](reports/ETH_GAS_REPORT.md) and
-[`reports/TRON_GAS_REPORT.md`](reports/TRON_GAS_REPORT.md).
+Reports: [`reports/ETH_GAS_REPORT.md`](reports/ETH_GAS_REPORT.md),
+[`reports/TRON_GAS_REPORT.md`](reports/TRON_GAS_REPORT.md) and
+[`reports/COST_REPORT.md`](reports/COST_REPORT.md). Costs in money are summarised under
+[What it costs](#what-it-costs).
+
+## Cost at a glance
+
+Measured on both chains, priced at 30-day medians (ETH $1908.94,
+TRX $0.331, Ethereum gas 0.111 gwei):
+
+| Path | Ethereum gas | cost | TRON Energy | cost | Borne by |
+|---|---:|---:|---:|---:|---|
+| Happy path, warm recipient | 217,576 | $0.046 | 61,661 | $2.37 | Muun |
+| Happy path, cold recipient | 315,496 | $0.067 | 76,661 | $2.86 | Muun |
+| Emergency exit | 660,085 | $0.139 | 77,731 | $2.90 | the sponsor — never the user |
+
+**The emergency exit never costs the user anything** on either chain — those figures are what
+the sponsoring party spends. If a user ever pays for their own exit, the TRON floor is
+**5.41 TRX (~$1.79)** — the claim alone, since the `lock` in the
+rows above is Muun's, paid when the swap was set up.
+
+Two caveats worth carrying into the detail. Ethereum's number is the volatile one — gas ran
+0.111 gwei at p50 but 3.662 at p99, a 33x spread traversable within a day, which at p99 puts
+the happy path at $1.52 rather than $0.046. TRON has no fee market at all, so its cost is flat.
+And the Ethereum gas figures come from a Glamsterdam devnet, so they price *once Glamsterdam
+ships*, not today. Full breakdown under [What it costs](#what-it-costs).
 
 ---
 
-# Part 1 - Ethereum
+# Ethereum
 
-The previous path sent USDT to the fresh aggregate address `P`, then swept it to the
-user's final destination once the user derived `p`. That requires two token movements and
+The obvious way to deliver would be to send USDT to the fresh aggregate address `P` and let
+the user sweep it onward once they derive `p`. That costs two token movements and
 initializes a fresh USDT balance at `P`, which Glamsterdam penalizes heavily. The vault
-design below replaces it.
+below avoids both.
 
 ## Happy path
 
@@ -97,11 +121,21 @@ sequenceDiagram
 
 ## Why the signature is safe to relay
 
-The signed claim is an authorization, not the scalar secret used by the adaptor protocol.
+The adaptor construction is what links the two legs: whichever side takes its leg
+necessarily leaks the scalar the other side needs. Settling the BTC side is what puts the
+user in possession of `p = t + u`, and therefore in control of `P`.
 
-Muun cannot derive `p`, change the destination, or use the signature to take the BTC. Its only useful action is to submit the exact payout authorized by the user.
+The signed claim is **not** that scalar. It is an authorization over
+`(swapId, amount, recipient, expiry)`, bound to a destination the user chose, and it is
+computationally unrelated to recovering `p` from it.
 
-This is the important difference from an HTLC preimage, where handing the claim secret to the BTC counterparty would also give that counterparty the secret needed to take the BTC before the USDT transaction is guaranteed to land.
+So handing the claim to Muun gives Muun exactly one useful action: submitting the payout
+the user already authorized. It cannot derive `p`, cannot redirect the funds to a different
+recipient, cannot replay the claim against another reservation, and cannot use it to move
+anything on the BTC side.
+
+That asymmetry is the whole reason the relayed happy path is safe. The user surrenders an
+instruction, not the secret that the cross-chain link depends on.
 
 ## Emergency recovery
 
@@ -163,40 +197,39 @@ The adaptor/BTC completion was emulated locally, so the measured times below cov
 The canonical v0.9 EntryPoint address had no code on the network, so the PoC deployed the pinned `eth-infinitism/account-abstraction` v0.9.0 implementation. The vault was initialized with `1,000,000 mUSDT`; the current paymaster was funded with a `0.1 ETH` EntryPoint deposit and allows at most `0.05 ETH` of declared cost per UserOperation.
 
 ### Results
-
-| Path | Step | Gas used | UserOp actual gas | Blocks | Approx. chain inclusion |
+| Path | Step | Gas used | UserOp actual gas | Blocks | Approx. inclusion |
 |---|---|---:|---:|---:|---:|
 | Happy | `lock` | 147,863 | n/a | 2 | 15.871 s |
 | Happy | `claimBySig` | 69,713 | n/a | 1 | 9.318 s |
 | Recovery | `lock` | 147,863 | n/a | 2 | 10.803 s |
 | Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 | 1 | 8.169 s |
 
-With an already-initialized recipient token balance, the happy path used **217,576 gas** in total. The emergency path used **660,085 outer transaction gas** including its lock. EntryPoint charged the recovery UserOperation **8,099,502,074,902,041 wei** (`0.008099502074902041 ETH`) to the paymaster at the run's higher gas price.
+Happy path into an already-initialized recipient balance: **217,576 gas** total. Emergency
+path including its lock: **660,085** outer gas, for which EntryPoint charged the paymaster
+**0.008099502074902041 ETH** at the run's gas price.
 
-The first run into a zero-balance recipient used `167,633` gas for `claimBySig`; the repeat run used `69,713`. The exact `97,920` gas difference is the Glamsterdam state-growth charge avoided by reusing an initialized recipient token balance slot. The `lock` cost remained essentially unchanged because the PoC creates a fresh reservation slot for every swap.
+The first delivery into a zero-balance recipient cost `167,633` for `claimBySig` against
+`69,713` on repeat. That **97,920 gas** difference is the Glamsterdam state-growth charge for
+initialising the recipient's token balance slot. `lock` was unchanged, because the PoC
+creates a fresh reservation slot every swap either way.
 
-Each transaction landed within one or two blocks; comparing the local submission time with the inclusion block timestamp gives approximately 8–18 seconds. Testnet RPC polling and receipt-observation delays are excluded from these results.
+Everything landed within one or two blocks, roughly 8–18 seconds by block timestamp.
 
-The live assertions confirmed that:
-
-- both paths transferred exactly `10 mUSDT` to the selected destination;
-- each reservation was deleted and `reserved` returned to its baseline;
-- the emergency claimant had `0 ETH` before and after recovery;
-- no prerequisite claimant transaction was needed;
-- the paymaster deposit decreased, the bundler beneficiary received EntryPoint fees, and the EIP-7702 delegation was installed.
-
-These results support the core design claim: the normal path needs one final token transfer, while the emergency path remains possible without funding the fresh aggregate EOA.
+Assertions confirmed: both paths delivered exactly 10 mUSDT to the chosen destination; each
+reservation was deleted and `reserved` returned to baseline; the emergency claimant held
+**0 ETH before and after** with no prerequisite transaction; and the paymaster deposit fell
+while the bundler was reimbursed and the EIP-7702 delegation installed.
 
 ## Post-Glamsterdam optimization
 
-For simplicity, the initial vault uses a fresh `reservations[swapId]` storage entry for each swap.
+The vault uses a fresh `reservations[swapId]` storage entry for each swap, which is the simple choice rather than the cheapest one.
 
-A later optimization could use a bounded pool of non-zero reusable reservation slots. Under the current EIP-8037 parameters, avoiding creation of a new storage slot after warm-up could save roughly **~98k state gas per lock**, minus small slot-management overhead. This optimization is not required for the initial design or PoC.
+A later optimization could use a bounded pool of non-zero reusable reservation slots. Under the current EIP-8037 parameters, avoiding creation of a new storage slot after warm-up could save roughly **~98k state gas per lock**, minus small slot-management overhead. It is not required for correctness, and is not implemented here.
 
 
 ---
 
-# Part 2 - TRON
+# TRON
 
 The prefunded-vault structure carries over unchanged; the vault contract is very nearly
 portable as-is. What had to be redesigned is the emergency exit, because TRON has neither
@@ -205,85 +238,123 @@ EIP-7702 nor a working ERC-4337 ecosystem.
 ## What carries over, and what does not
 
 ### Carries over
+**The key is the same object.** TRON addresses are `secp256k1` public keys hashed with
+Keccak-256, taking the same trailing 20 bytes as Ethereum; Base58Check and the `0x41` prefix
+are presentation, not identity. So `P = pG` yields the same value on both chains, and `ecrecover`
+in the TVM returns what `ECDSA.recover` returns.
 
-The user's key is the same object. TRON addresses are `secp256k1` public keys hashed with Keccak-256, taking the same trailing 20 bytes as Ethereum; the Base58Check encoding and the `0x41` prefix are presentation, not identity. So `P = pG` derived from `p = t + u` yields the same 20-byte value on both chains, and `ecrecover` inside the TVM returns exactly what the Ethereum vault's `ECDSA.recover` returns.
+**The TVM is close enough.** It has tracked Ethereum through Constantinople, Istanbul, London,
+Shanghai and Cancun, each behind an `ALLOW_TVM_*` chain parameter, all active on mainnet. `SHA3`
+is Keccak-256, `ecrecover` is present, and `CHAINID` returns `0x2b6653dc` (728126428) since
+TIP-474 aligned it with `eth_chainId`.
 
-TVM has tracked Ethereum's upgrades through Constantinople, Istanbul, London, Shanghai and Cancun, each behind its own `ALLOW_TVM_*` chain parameter, all active on mainnet. `SHA3` is Keccak-256, `ecrecover` is present, and `CHAINID` returns `0x2b6653dc` (728126428) on mainnet since TIP-474 aligned it with `eth_chainId`.
+**TIP-712 is EIP-712 with three adjustments**: addresses drop the `0x41` prefix and encode as
+`uint160`, `trcToken` is an atomic `uint256`, and the domain `chainId` is
+`block.chainid & 0xffffffff`. On mainnet `block.chainid` is already 32 bits, so
+`domainSeparator()` evaluates identically on both chains — but the mask should be written
+explicitly rather than relied on.
 
-TIP-712 is TRON's typed-data standard and is deliberately EIP-712 with three adjustments: addresses drop the `0x41` prefix and encode as `uint160`, `trcToken` is an atomic `uint256`, and the domain `chainId` is `block.chainid & 0xffffffff`. On mainnet `block.chainid` is already 32 bits, so `MuunUSDTVault.domainSeparator()` compiles and evaluates identically on both chains — but the mask should be written explicitly rather than relied upon implicitly.
-
-The consequence worth stating plainly: **the Ethereum vault contract is close to portable as-is.** The `Claim` struct, the reservation commitment, `claimBySig`, `refund` and the `reserved()` accounting need no changes.
+The consequence worth stating plainly: **the Ethereum vault is close to portable as-is.** The
+`Claim` struct, reservation commitment, `claimBySig`, `refund` and `reserved()` need no changes.
 
 ### Does not carry over
+**EIP-7702 does not exist on TRON and cannot.** TRON has no typed-transaction envelope —
+transactions are protobuf messages dispatched to actuators (`TriggerSmartContract`,
+`TransferContract`, `DelegateResourceContract`, …). There is nowhere to put a delegation
+authorization list, and no proposal to add one.
 
-**EIP-7702 does not exist on TRON and cannot.** TRON does not use Ethereum's typed-transaction envelope at all — transactions are protobuf `Transaction` messages dispatched to actuators (`TriggerSmartContract`, `TransferContract`, `DelegateResourceContract`, …). There is no transaction type into which a delegation authorization list could be added, and no proposal to add one.
+**ERC-4337 is deployable but practically absent.** An EntryPoint would compile, but there is no
+alt-mempool and no bundler network, because the fee problem 4337 solves is already solved
+natively here.
 
-**ERC-4337 is technically deployable but practically absent.** An EntryPoint would compile, but there is no alt-mempool, no bundler network, and no ecosystem reason for one to exist, because the fee problem 4337 solves on Ethereum is already solved natively on TRON. Running a private bundler for Muun's own recoveries would work and would be strictly worse than the proposal below: it would add a liveness dependency on Muun's bundler at exactly the moment the design assumes Muun is gone.
+**Gas becomes two non-fungible resources.** Bandwidth pays for transaction bytes, Energy for TVM
+execution; they are metered from separate daily pools and a shortfall in either fails the
+transaction.
 
-**Gas becomes two resources, and one of them is not fungible with the other.** Bandwidth pays for transaction bytes; Energy pays for TVM execution. They are metered separately, from separate daily network pools, and a shortfall in either fails the transaction.
-
-**Fees are not paid from the sender's balance by default.** They are paid from the sender's staked resources, falling back to burning TRX. Who "the sender" is for Energy purposes is configurable per contract, which is the hinge of this whole design.
-
+**Fees are not paid from the sender's balance by default.** They come from the sender's staked
+resources, falling back to burning TRX — and who counts as "the sender" for Energy is
+configurable per contract, which is the hinge of the whole design.
 
 ## The TRON resource model, in the numbers this design depends on
-
 | Quantity | Value |
 |---|---|
 | Free Bandwidth, per activated account | 600 / day, 24-hour rolling |
 | Free Energy | none — must be staked, delegated, or burned for |
 | Bandwidth burn rate | 1,000 sun/byte (0.001 TRX) |
-| Energy burn rate | 100 sun/Energy (0.0001 TRX) since proposal #104 |
-| Energy yield from staking | **9.58** Energy per staked TRX per day (mainnet, measured 2026-08-25) |
+| Energy burn rate | 100 sun/Energy (0.0001 TRX) |
+| Energy yield from staking | **9.58** Energy per staked TRX per day (mainnet, measured) |
 | Bandwidth yield from staking | **1.61** Bandwidth per staked TRX per day (mainnet, measured) |
 | Energy yield from burning | 10,000 Energy per TRX, one-off |
 | Account creation fee | 1 TRX, plus 0.1 TRX if the activating transaction lacks Bandwidth |
-| `TriggerSmartContract` size | ≈ 300–400 bytes, so ≈ 345 Bandwidth |
-| USDT TRC-20 transfer, existing holder | ≈ 65,000 Energy (≈ 6.5 TRX burned) |
-| USDT TRC-20 transfer, new holder | ≈ 130,000 Energy (≈ 13 TRX burned) |
+| Vault call size | 411 bytes for `lock`, 571 for a signature-carrying claim (measured) |
+| USDT transfer, existing holder | 14,650 Energy (measured against the real contract) |
+| USDT transfer, new holder | 29,650 Energy (measured) |
 
-The burn rates above were read from `wallet/getchainparameters` on 2026-08-25 and are identical on mainnet and Nile (`getEnergyFee = 100`, `getTransactionFee = 1000`, `getCreateNewAccountFeeInSystemContract = 1000000`), so Nile measurements convert to mainnet costs directly. `getMaxDelegateLockPeriod` is the one parameter that differs — see [tier B](#escape-hatch-tiers).
+Burn rates were read from `wallet/getchainparameters` and are identical on mainnet and Nile
+(`getEnergyFee = 100`, `getTransactionFee = 1000`, `getCreateNewAccountFeeInSystemContract =
+1000000`), so Nile measurements convert to mainnet costs directly. `getMaxDelegateLockPeriod`
+is the one parameter that differs, and only matters for the optional delegation under
+[Possible improvement: locked resource delegation](#possible-improvement-locked-resource-delegation).
 
-The existing-holder / new-holder split is the direct TRON analogue of the Glamsterdam state-growth charge measured in the Ethereum PoC (`69,713` vs `167,633` gas for `claimBySig`). It arises for the same reason — initializing a zero storage slot — and it means the same optimization applies: repeat deliveries into an already-initialized recipient balance are roughly half the cost of first deliveries.
+The USDT figures are simulated against the real contract. Widely-quoted numbers for mainnet
+are roughly double these; the discrepancy is unresolved and the absolute values should be
+re-measured on mainnet before they are relied on. The *difference* between them is solid, and
+is the direct TRON analogue of the Glamsterdam state-growth charge measured on Ethereum
+(`69,713` vs `167,633` gas), arising for the same reason — initialising a zero storage slot.
 
 Two charging rules matter later:
 
 - **Bandwidth**: staked allocation → free 600/day quota → burn TRX.
-- **Energy**: caller's staked share → **deployer's staked share** → caller's TRX burn, capped by `fee_limit`.
+- **Energy**: caller's staked share → **deployer's staked share** → caller's TRX burn, capped
+  by `fee_limit`.
 
 That middle term is the native paymaster.
 
-
 ## The native sponsorship primitive
-
 Every TRON contract carries two deployer-controlled settings:
 
-- `consume_user_resource_percent`, an integer 0–100. If a call consumes X Energy, the caller owes `X × percent%` and the deployer owes the rest. `100` is the Ethereum-like default; `0` means the deployer pays everything.
-- `origin_energy_limit`, the ceiling on what the deployer will pay in a single call. Default 10,000,000 Energy.
+- `consume_user_resource_percent`, 0–100. If a call consumes X Energy the caller owes
+  `X × percent%` and the deployer owes the rest. `100` is the Ethereum-like default; `0`
+  means the deployer pays everything.
+- `origin_energy_limit`, the ceiling on what the deployer pays in a single call. Defaults to
+  10,000,000 Energy.
 
-The deployer's contribution is `min(theoretical share, origin_energy_limit, deployer's available Energy)`. Anything left over falls back to the caller.
+The deployer's contribution is `min(theoretical share, origin_energy_limit, deployer's
+available Energy)`; any remainder falls back to the caller.
 
-Three properties make this a better fit than a paymaster for an emergency exit:
+Three properties make this a better fit than a paymaster:
 
-1. **It is prefunded and unconditional.** The sponsorship is a property of the deployed contract plus a staked balance. No signature, no validation contract, no third party at claim time.
-2. **It cannot burn the sponsor's TRX.** The deployer's share is taken from *staked Energy only*; TRX in the deployer account is never burned for someone else's call. The worst outcome of abuse is a depleted daily Energy allowance that regenerates over 24 hours. Compare the ERC-4337 paymaster, whose ETH deposit is genuinely spendable by whoever it sponsors.
-3. **The caller needs no Energy at all** — only Bandwidth, and every activated account gets 600/day for free, which covers one `TriggerSmartContract`.
+1. **It is prefunded and unconditional** — a property of the deployed contract plus a staked
+   balance. No signature, no validation contract, no third party at claim time.
+2. **It cannot burn the sponsor's TRX.** The deployer's share comes from *staked Energy only*.
+   The worst outcome of abuse is a depleted daily allowance that regenerates in 24 hours,
+   against an ERC-4337 paymaster's deposit, which is genuinely spendable by whoever it sponsors.
+3. **The caller needs no Energy at all** — only Bandwidth, and every activated account gets
+   600/day free.
 
-So: **an activated TRON account holding exactly zero TRX can call a `consume_user_resource_percent = 0` contract, once per day, for free.** That is the emergency exit.
+So **an activated TRON account holding exactly zero TRX can call a
+`consume_user_resource_percent = 0` contract, once a day, for free.** That is the emergency
+exit.
 
-### Account activation is the one real regression
+### Account activation, and why it is a one-time cost
+An unactivated address cannot originate a transaction — the node rejects it with
+`CONTRACT_VALIDATE_ERROR: account does not exist`. Activation costs the activating party
+1 TRX, plus 0.1 TRX if it is short of Bandwidth.
 
-An unactivated address cannot originate a transaction; the node rejects it with `CONTRACT_VALIDATE_ERROR: account does not exist`. Activation costs the activating party 1 TRX (+0.1 TRX without Bandwidth), via a TRX/TRC-10 transfer or `wallet/createaccount`.
+So the Ethereum PoC's headline property — claimant at zero balance, no prerequisite
+transaction — is **not reproducible verbatim**: some already-activated account has to
+broadcast. Three things keep that small:
 
-The Ethereum PoC's headline property — the recovery claimant held 0 ETH before and after, and needed no prerequisite transaction — is therefore **not reproducible verbatim on TRON**. A fresh `P` that has never touched the chain cannot broadcast anything.
+- **Receiving USDT needs no activation.** TRC-20 balances are a mapping inside the token
+  contract, so the vault can pay out to an address TRON has never seen. The 25,000-Energy
+  activation surcharge applies to TRX and TRC-10 transfers, not TRC-20. The happy path is
+  untouched.
+- **The broadcaster need not be the claimant**, and needs no TRX — only Bandwidth.
+- **It costs Muun 1.1 TRX once per user, ever**, not per swap: the wallet derives a
+  long-lived recovery account and Muun activates it on that user's first TRON swap. See
+  [The recovery account](#the-recovery-account).
 
-This is worth being precise about, because it is smaller than it first sounds and it does not affect delivery:
-
-- Receiving USDT does **not** require activation. TRC-20 balances are a mapping inside the token contract; the vault can pay out to an address TRON has never heard of. The 25,000-Energy activation surcharge applies to TRX and TRC-10 transfers, not TRC-20. The happy path is untouched.
-- The user's *destination* wallet is almost certainly already activated, and — thanks to the gateway — needs no TRX to relay a claim. Only a user with no TRON footprint at all is affected.
-- Closing the gap costs Muun ≈ 1.1 TRX (≈ $0.30 at $0.27/TRX) per swap, paid at lock time. See [tier B](#escape-hatch-tiers) below.
-
-
-## Proposed contracts
+## Contracts
 
 ### `MuunUSDTVault` (TRON)
 
@@ -292,7 +363,10 @@ Port of the Ethereum vault, with these changes:
 - Write the TIP-712 mask explicitly: `chainId = block.chainid & 0xffffffff`. Correct on mainnet either way; correct everywhere with the mask.
 - Bump the domain `version` to `"2"`, or add a `chainType` field. Not strictly necessary — the domain already binds `chainId` and `verifyingContract`, and TRON's chain id can never collide with Ethereum's — but it makes cross-chain replay unarguable rather than merely true.
 - Keep `SafeERC20`. TRON USDT is Tether's non-standard implementation, same as Ethereum's; `transfer` must not be assumed to return a `bool`.
-- Keep `claimSelf`, used only by tiers B and C.
+- Drop `claimSelf`. It exists in the Ethereum vault because the EIP-7702-delegated `P` is
+  `msg.sender`; on TRON nothing ever claims as itself, so `claimBySig` is the only redemption
+  path needed. The PoC deployment retains it, unused, so its measurements stay comparable
+  with the Ethereum contract.
 - Deploy with `consume_user_resource_percent = 100`. **The vault must not be the sponsored contract.** Sponsoring the vault would also sponsor Muun's own `lock` and `withdraw`, and would expose the vault's entire external surface to the griefing described below.
 
 ### `SponsoredClaimGateway` (new)
@@ -318,86 +392,123 @@ contract SponsoredClaimGateway {
 Deployment settings:
 
 - `consume_user_resource_percent = 0`
-- `origin_energy_limit` sized to one worst-case claim with headroom — measure first, then set (expected ≈ 200,000; see [Verification plan](#verification-plan))
+- `origin_energy_limit` sized to one worst-case claim with headroom. The measured sponsored claim is 48,405 Energy ([PoC results](#poc-results-nile)); bounding a griefer's per-call damage means setting this just above a real claim rather than leaving the 10,000,000 default
 - deployed from a **dedicated `EnergySponsor` account** that does nothing else, holds the staked TRX, and is not the vault owner or the relayer
 
-Because authorization is a signature over `(swapId, amount, recipient, expiry)`, the gateway needs no trust and forwards no identity — `claimBySig` recovers `P` from the signature regardless of who broadcast it. There is no `msg.sender` to launder, which is why the gateway can be this thin and why no `claimSelf` equivalent is needed on this path.
+Because authorization is a signature over `(swapId, amount, recipient, expiry)`, the gateway
+needs no trust and forwards no identity — `claimBySig` recovers `P` regardless of who
+broadcast it. There is no `msg.sender` to launder, which is why it can be this thin.
 
-`consume_user_resource_percent` and `origin_energy_limit` are mutable by the origin account (`wallet/updatesetting`, `wallet/updateenergylimit`). This is a genuine trust residue: Muun can switch sponsorship off. It is not a fund-safety issue — the vault's payout authorization is unaffected — but it degrades the guarantee from "on-chain unconditional" to "on-chain unless Muun changes it". Tier B removes even that; tier C removes it absolutely.
+Note that `consume_user_resource_percent` and `origin_energy_limit` remain mutable by the
+origin account, so sponsorship can be switched off; see [Trust residue](#trust-residue).
 
 
 ## Happy path
 
-Unchanged in structure from Ethereum. Muun reserves against `P`, no USDT moves; the user derives `p = t + u` after the BTC side resolves and signs a destination-bound TIP-712 claim; Muun relays it and the vault performs one USDT transfer.
+Structurally unchanged from Ethereum: Muun reserves against `P` without moving USDT; after
+the BTC side resolves the user derives `p = t + u` and signs a destination-bound TIP-712
+claim; Muun relays it and the vault makes one USDT transfer. Signature safety is exactly as
+set out under [the Ethereum design](#why-the-signature-is-safe-to-relay).
 
-```mermaid
-sequenceDiagram
-    autonumber
-    actor U as User
-    actor M as Muun relayer
-    participant V as MuunUSDTVault
-    participant D as Destination
-
-    Note over U,M: adaptor-signature swap setup already completed
-    M->>V: lock(swapId, amount, P, expiry)
-    Note over U,M: BTC-side resolution lets User derive p = t + u
-    Note over U: sign destination-bound TIP-712 claim with p
-    U->>M: signed claim
-    M->>V: claimBySig(...)
-    V->>D: USDT.transfer(destination, amount)
-```
-
-Muun's relayer calls the vault **directly**, not through the gateway, paying Energy from its own stake or rental. This keeps the sponsor's Energy pool reserved for emergencies and keeps normal throughput off the abuse surface.
-
-Why the signature is safe to relay is unchanged from [Part 1](#why-the-signature-is-safe-to-relay): the claim is a destination-bound authorization, not the adaptor scalar. Muun cannot derive `p`, cannot redirect the payout, and cannot use the signature on the BTC side.
-
+The one operational difference: **Muun's relayer calls the vault directly, not through the
+gateway**, paying Energy from its own stake or rental. That keeps the sponsor's Energy
+reserved for emergencies and keeps normal throughput off the griefing surface.
 
 ## Emergency exit
 
-If Muun disappears after the BTC side resolves, the user holds `p` and can produce the claim signature. They need someone to put ~345 bytes on chain.
+If Muun disappears after the BTC side resolves, the user holds `p` and can produce the claim
+signature. All that remains is getting 571 bytes on chain.
+
+The important property is that **the broadcaster is not the authorizer**. Authorization is
+`P`'s TIP-712 signature, recovered inside the vault; whoever submits the transaction is
+irrelevant to whether it is honoured. The claim is also destination-bound, so publishing it
+is harmless — the only action anyone can take with it is the payout the user already
+authorized. That is a strictly stronger position than the Ethereum path, which needs a
+bundler willing to accept the UserOperation from the claimant specifically.
+
+Two things follow, and together they shape the whole design:
+
+- **`P` never transacts.** It is a pure signing key. It appears on chain only as a value
+  inside the vault's reservation commitment, and never needs to be an activated TRON
+  account, hold TRX, or be funded in any way.
+- **`claimSelf` is unnecessary on TRON.** It exists in the Ethereum vault because the
+  EIP-7702-delegated `P` is `msg.sender`. Here nothing ever needs to claim as itself, so a
+  production TRON build should drop it and keep `claimBySig` as the only redemption path.
+  (The PoC deployment retains it, unused, so its measurements match the Ethereum contract.)
+
+### The recovery account
+
+The user needs *some* activated TRON account able to broadcast. Rather than activating a
+fresh `P` for every swap, the wallet derives a single long-lived **recovery account `R`**
+from the user's own seed, client-side, and Muun activates it once — on the user's first
+TRON swap, for 1.1 TRX. Every later swap reuses it at no cost.
+
+`R` is a courier, not a custodian. It holds no funds and carries no authority, so its key
+needs no special protection: an attacker who steals it can broadcast a claim that pays the
+destination *the user* chose, which is not an attack. This is why it can be derived from the
+wallet seed and then forgotten about.
 
 ```mermaid
 sequenceDiagram
     autonumber
     actor U as Recovery tool
-    participant A as Any activated account<br/>(0 TRX, free bandwidth)
+    participant R as Recovery account R<br/>(0 TRX, activated once)
     participant G as SponsoredClaimGateway<br/>consume_user_resource_percent = 0
     participant S as EnergySponsor stake
     participant V as MuunUSDTVault
     participant D as Destination
 
     Note over U: derive p = t + u, sign TIP-712 claim
-    U->>A: signed claim (safe to hand to anyone)
-    A->>G: TriggerSmartContract claim(...)
-    Note over A: pays ~345 Bandwidth from the free 600/day quota
-    G->>S: Energy charged to the deployer's staked Energy
+    U->>R: signed claim
+    R->>G: TriggerSmartContract claim(...)
+    Note over R: 571 Bandwidth from R's free 600/day quota
+    G->>S: Energy charged to the gateway's origin
     G->>V: claimBySig(...)
     V->>D: USDT.transfer(destination, amount)
 ```
 
-The relay account does not have to be the user's. The claim is destination-bound, so publishing it is harmless: it can be handed to a friend, a public relay, or a watchtower, and the only action any of them can take is the payout the user already authorized. This is a strictly stronger position than the Ethereum path, which needs a bundler willing to accept the UserOperation.
+### What it costs and what it depends on
+There is one emergency transaction and two ways it gets paid for. TRON's charging order picks
+between them with no branching in the recovery tool: caller's own resources, then the contract
+origin's staked Energy, then the caller's TRX.
 
-### Escape-hatch tiers
+| | Pays | Cost to the user | Depends on |
+|---|---|---|---|
+| Normal | `R`'s free 600 Bandwidth/day, Energy from the gateway's sponsor | nothing | Muun keeping the sponsor funded and `consume_user_resource_percent` at 0 |
+| Floor | TRX from anywhere, in any account | **5.41 TRX (~$2)** | nothing, ever |
 
-| Tier | Requires | Cost to user | Cost to Muun | Removes trust in Muun? |
-|---|---|---|---|---|
-| A | any activated TRON account with free bandwidth | 0 | Energy from the sponsor stake | mostly — Muun can disable sponsorship |
-| B | `P` activated and resources delegated at lock time | 0 | ≈ 1.1 TRX per swap + locked stake | yes, until the delegation lock expires |
-| C | any TRX from anywhere | ≈ 7–14 TRX | 0 | completely |
+A claim consumes 571 of `R`'s 600 free daily Bandwidth, so **one recovery per day is free**. A
+user with more than one swap in flight when Muun disappears falls to the floor for the rest,
+which is the only place the daily quota binds.
 
-**Tier B** is the closest analogue to the ERC-4337 paymaster's on-chain prefunded guarantee, and it is what to use when a swap must be self-exitable by a user with no TRON footprint. At lock time Muun:
+The normal case is the only branch depending on Muun, and Muun defecting **does not strand
+funds — it ends the subsidy.** The reservation is committed on chain, the signature is
+unforgeable and `claimBySig` is permissionless, so the worst case is the user spending about
+two dollars of anyone's TRX to broadcast their own claim.
 
-1. activates `P` (1 TRX creation fee, +0.1 TRX if bandwidth-short), which immediately gives `P` its own 600 free Bandwidth per day;
-2. optionally issues a `DelegateResourceContract` to `P` with `lock = true` and `lock_period` covering the reservation window.
+That bound is what keeps the design simple: there is no ladder of escape hatches to reason
+about, because no branch loses money and the expensive branch costs less than a typical
+network fee.
 
-The lock period is the security-critical part. Without `lock = true`, Muun can call `UnDelegateResource` at any moment and the guarantee is worthless. `lock_period` is denominated in 3-second blocks and defaults to 86,400 blocks (3 days) when `lock` is set without a period. Its ceiling is chain parameter #78, `getMaxDelegateLockPeriod`, which is **not the same on every network**: queried 2026-08-25, mainnet reports `864000` (30 days) and Nile reports `144000` (5 days). **The reservation `expiry` must fit inside the lock period**, so `RESERVATION_TTL` is bounded by whichever network the deployment targets. Neither figure constrains swap settlement, but the PoC must not assume the mainnet value.
+### Possible improvement: locked resource delegation
+Not part of the design, recorded because it is the natural thing to reach for.
 
-Two constraints on delegation: the receiver must already be activated (hence step 1 before step 2), and the receiver cannot be a contract address (fine — `P` is an EOA). Locked delegations also freeze Muun's ability to unstake that TRX for the duration, which is the real carrying cost.
+TRON lets Muun delegate staked resources to `R` with `lock = true`, unrevocable until the lock
+expires. Sized to a claim and locked past `expiry`, that would make the free exit unconditional
+rather than dependent on Muun. Both halves check out on Nile: a locked delegation refuses early
+withdrawal (`insufficient delegateFrozenBalance(Energy) ... unlock_balance=0`), and although
+`lock_period` defaults to 86,400 blocks (3 days) there is no minimum — 1, 20 and 100 blocks were
+all accepted — so a lock can be sized to the reservation TTL. The ceiling is chain parameter
+#78, `getMaxDelegateLockPeriod`: 864,000 blocks (30 days) on mainnet, 144,000 (5 days) on Nile.
 
-Note that with the gateway in place, tier B rarely needs the Energy delegation at all — activation alone is sufficient, because the free 600 Bandwidth covers the transaction and the gateway covers the Energy. Delegating a small Bandwidth allocation is belt-and-braces against a large transaction or a partially-consumed daily quota; delegating Energy is only needed if the gateway's sponsorship is treated as untrusted — and at mainnet's 9.58 Energy per staked TRX, covering the ≈ 130,000 Energy worst case means locking **≈ 13,600 TRX per concurrent swap**. That is not viable as routine per-swap policy. Treat the Energy delegation as an exceptional measure for individually large swaps, not a default.
+It is left out on cost. Covering a claim's 48,405 Energy means locking **≈ 5,053 TRX (~$1,670)
+per concurrent swap**, committed per user, to insure the two-dollar risk above.
 
-**Tier C** is the unconditional floor and matches Part 1's final escape hatch: possession of `p` means control of `P`, so the user can fund `P` from anywhere and call `claimSelf` directly, burning ≈ 6.5–13 TRX of Energy plus bandwidth. Nothing Muun does can remove this.
-
+If it is ever revisited, two notes. Prefer a **standing** delegation extended before its horizon
+runs short over one per swap: it reduces the per-swap check to an on-chain read of
+`delegationLockEnd > expiry`. And the charging order means a delegation to `R` is spent *before*
+the sponsor's Energy rather than sitting behind it, so it is consumed by exactly the event it
+insures and must be replenished.
 
 ## PoC results (Nile)
 
@@ -431,7 +542,7 @@ Muun's warm happy path costs **7.1481 TRX** all-in — 61,661 Energy at
 no stake. With staked or rented resources behind it the marginal TRX cost is zero.
 
 - **Recipient state-growth delta: 15,000 Energy.** This is TRON's analogue of the
-  `97,920` gas Glamsterdam charge isolated in Part 1, and it has the same cause: initialising
+  `97,920` gas Glamsterdam charge [isolated on Ethereum](#poc-results-plataberget-glamsterdam), and it has the same cause: initialising
   the recipient's token balance slot.
 - **Gateway hop overhead: 1,070 Energy** over calling the vault directly into an
   equally cold recipient. The indirection needed to make the exit sponsored is nearly free.
@@ -454,7 +565,7 @@ that is **not the claimant**:
 
 The claimant `P` signed the TIP-712 claim and **never transacted**. It needs no balance and
 does not even need to be an activated account — only whoever relays does. That is a strictly
-weaker requirement than Part 1, where the claimant itself must be the UserOperation sender.
+weaker requirement than the Ethereum path, where the claimant itself must be the UserOperation sender.
 
 The bandwidth figure is the tight constraint: a signature-carrying claim consumes
 571 of the 600 free daily Bandwidth, leaving 29. A zero-TRX
@@ -477,164 +588,199 @@ reproduces the dominant term. Absolute vault totals still carry the replica's ow
 and must be re-measured against real USDT before a mainnet deployment.
 
 ## Alternatives considered and rejected
+**GasFree (JustLend DAO / TronLink).** TRON's production meta-transaction service: the user
+signs a TIP-712 `PermitTransfer` against a `GasFreeController`, a whitelisted provider relays
+it, and the fee is deducted in USDT (≈ 1 USDT/transfer). It does not fit, for two reasons: it
+only moves USDT **out of a CREATE2-derived GasFree sub-account owned by the signer**, not from
+a third-party vault; and it depends on a whitelisted provider, reintroducing exactly the
+liveness dependency the emergency path exists to remove. It is useful *downstream* — a
+recovered user with USDT and no TRX can use it to move funds onward — so it belongs in
+recovery-tool UX, not in the protocol.
 
-**GasFree (JustLend DAO / TronLink).** TRON's production meta-transaction service: the user signs a TIP-712 `PermitTransfer` (`token, serviceProvider, user, receiver, value, maxFee, deadline, version, nonce`) against a `GasFreeController` contract, a whitelisted service provider relays it, and the fee is deducted in USDT (≈ 1 USDT/transfer). It does not fit the last leg, for two reasons: it only moves USDT **out of a CREATE2-derived GasFree sub-account** owned by the signer, not from a third-party vault, and it is not permissionless — it depends on a whitelisted provider, reintroducing exactly the kind of liveness dependency the emergency path exists to avoid. It remains useful *downstream*: a recovered user with USDT and no TRX can use GasFree to move it onward. Worth mentioning in recovery-tool UX, not in the protocol.
+**Third-party Energy rental.** An operational choice about how the sponsor and relayer acquire
+Energy, not an architectural one, and probably the right one for both. It cannot be the
+emergency mechanism itself: renting requires paying, and paying requires TRX, which is the
+problem being solved.
 
-**Third-party Energy rental (JustLend, TokenGoodies, and the wider market).** Rental delegates Energy on demand at roughly 50–80% below the burn rate. This is an **operational** choice about how the sponsor and relayer acquire Energy, not an architectural one, and it should probably be used for both. It cannot serve as the emergency mechanism itself: renting requires paying, and paying requires TRX, which is the problem being solved.
+**Private ERC-4337 bundler.** Deployable, but reintroduces a Muun-operated liveness dependency
+at exactly the moment the design assumes Muun is gone, and costs more Energy than a direct
+call.
 
-**Private ERC-4337 bundler.** Deployable, but reintroduces a Muun-operated liveness dependency at recovery time and costs more Energy than the direct call. Rejected.
-
-**TRON multi-signature permissions.** Accounts can grant weighted signing authority over specific operations to other keys. This delegates *authority*, not *fees*, and points the wrong way for this problem.
-
+**TRON multi-signature permissions.** These delegate *authority*, not *fees*, and point the
+wrong way for this problem.
 
 ## Security analysis
 
-### Unchanged from Part 1
+### Shared with the Ethereum design
 
-Signature safety, the HTLC-preimage contrast, reservation commitment binding, and `refund` after expiry are all identical to Part 1 and are not restated here.
+Signature safety, reservation commitment binding, and `refund` after expiry are identical on both chains and are covered under [Why the signature is safe to relay](#why-the-signature-is-safe-to-relay).
 
 ### Cross-chain replay
 
 The TIP-712 domain binds `chainId` and `verifyingContract`. TRON's mainnet id (728126428) cannot collide with Ethereum's, so an Ethereum-signed claim cannot be replayed on TRON or vice versa even when the same `p` controls `P` on both chains and the same `swapId` is used. Bumping the domain `version` on the TRON deployment makes this hold by construction rather than by arithmetic coincidence.
 
 ### Energy griefing against the gateway
+Sponsorship is unconditional, so anyone can call `gateway.claim` with garbage and make the
+sponsor pay for the failed execution — Energy spent before a `REVERT` is charged and never
+refunded.
 
-Sponsorship is unconditional, so anyone can call `gateway.claim` with garbage and make the sponsor pay for the failed execution — Energy consumed before a `REVERT` is charged and never refunded.
+A garbage claim costs `ecrecover` (3,000) plus hashing and the commitment comparison before
+reverting, so roughly 8,000–12,000 Energy, still to be measured. The attacker pays ~345
+Bandwidth per attempt: free for the first call or two per account per day, then 0.345 TRX
+burned. Draining a stake sized for 50 recoveries (≈ 8.5M Energy) needs ≈ 850 spam
+transactions and ≈ 300 TRX (~$80) burned per day, sustained.
 
-The bound is favourable but not free. A garbage claim costs `ecrecover` (3,000) plus hashing and the reservation-commitment comparison before reverting `InvalidReservation` — expect ≈ 8,000–12,000 Energy, to be measured. The attacker pays ≈ 345 Bandwidth per attempt: free for the first one or two calls per activated account per day, then 0.345 TRX burned. So roughly 0.35 TRX of the attacker's burned TRX destroys ≈ 1 TRX-equivalent of the sponsor's Energy.
+The ratio looks unattractive but the asymmetry favours the sponsor: the attacker burns TRX
+permanently, while the sponsor loses only a daily Energy allowance that regenerates in 24
+hours, backed by stake that stays recoverable. Griefing buys a day of degraded convenience,
+never a lost payout — the paid floor is unaffected.
 
-That ratio is unattractive on its face, but the asymmetry runs the other way in what is actually lost: the attacker burns TRX permanently, the sponsor loses a daily Energy allowance that regenerates in 24 hours and staked TRX that remains fully recoverable. Denying the emergency path for one day against a stake sized for 50 recoveries (≈ 8.5M Energy) requires ≈ 850 spam transactions and ≈ 300 TRX (~$80) burned per day, sustained.
+Mitigations, in order of value: **keep the gateway separate from the vault**, so griefing
+cannot reach `lock`, `withdraw`, `refund` or the happy path (this is the reason for the
+two-contract split); **size the stake to a multiple of realistic recovery volume**, which is
+cheap because recoveries are rare; and **set `origin_energy_limit` just above a real claim**,
+which bounds per-call damage though not call frequency.
 
-Mitigations, in order of value:
-
-- **Keep the gateway separate from the vault**, so griefing cannot touch `lock`, `withdraw`, `refund`, or the happy path. This is the reason for the two-contract split.
-- **Size the stake to a multiple of realistic recovery volume** and monitor the sponsor's Energy; recoveries are rare, so headroom is cheap.
-- **Set `origin_energy_limit` tightly** — just above a real worst-case claim. It bounds per-call sponsorship, though it does not bound call frequency.
-- **Accept the residual.** Tiers B and C survive a fully drained sponsor. Griefing degrades a convenience, not a guarantee.
-
-An `onlyValidReservation` pre-check in the gateway is *not* a mitigation: reading `vault.reservations[swapId]` costs Energy too, and reverting after a cold `SLOAD` is not meaningfully cheaper than reverting after `ecrecover`.
+An `onlyValidReservation` pre-check in the gateway is *not* a mitigation: reading
+`vault.reservations[swapId]` costs Energy too, and reverting after a cold `SLOAD` is no
+cheaper than reverting after `ecrecover`.
 
 ### Sponsor exhaustion during a legitimate claim
 
-If the sponsor's Energy is insufficient mid-call, the shortfall falls back to the caller's TRX burn, capped by the caller's `fee_limit`. A zero-TRX caller then fails with `OUT_OF_ENERGY` — and on that failure path *all* the allowed Energy is recorded as consumed, not just what was used. Recovery tooling must therefore check the sponsor's available Energy before broadcasting and fall through to tier B or C rather than burning the attempt.
+If the sponsor's Energy is insufficient mid-call, the shortfall falls back to the caller's TRX burn, capped by the caller's `fee_limit`. A zero-TRX caller then fails with `OUT_OF_ENERGY` — and on that failure path *all* the allowed Energy is recorded as consumed, not just what was used. Recovery tooling must therefore check the sponsor's available Energy before broadcasting, and pay for the transaction itself rather than burning the attempt.
 
 ### Trust residue
 
-Ranked by how much of Muun's cooperation each tier requires: A depends on Muun not flipping `consume_user_resource_percent` and keeping the stake funded; B depends on nothing once the locked delegation is in place, until it expires; C depends on nothing, ever. This is a slightly weaker default than Part 1's, where the paymaster's EntryPoint deposit cannot be unilaterally withdrawn mid-flight in the same way — worth stating rather than papering over.
+Muun can switch sponsorship off at any time by changing `consume_user_resource_percent`, or simply let the sponsor's Energy run dry. Ethereum's paymaster deposit cannot be withdrawn mid-flight in quite the same way, so this is a slightly weaker default — worth stating rather than papering over.
+
+What it is not is a risk to funds. The reservation is committed on chain, the claim signature is unforgeable, and `claimBySig` is permissionless, so a defecting Muun cannot strand a payout; it can only stop subsidising the transaction that releases it. The user's exposure is the **~$2** of TRX it then costs to broadcast the claim themselves.
 
 
 ## Cost model
-
-Per swap, at 100 sun/Energy and 1,000 sun/byte. Energy figures are extrapolated from the Ethereum PoC's gas profile plus known USDT TRC-20 costs, and **must be replaced with measurements**.
-
-| Item | Energy | Bandwidth | Burn-equivalent | Paid by |
-|---|---:|---:|---:|---|
-| `lock` | ≈ 45,000 | ≈ 345 | ≈ 4.8 TRX | Muun |
-| `claimBySig`, existing USDT holder | ≈ 105,000 | ≈ 400 | ≈ 10.9 TRX | Muun (happy) / sponsor (recovery) |
-| `claimBySig`, new USDT holder | ≈ 170,000 | ≈ 400 | ≈ 17.4 TRX | as above |
-| Tier B activation of `P` | — | — | 1.0–1.1 TRX | Muun |
-| Tier B Energy delegation (exceptional) | — | — | ≈ 13,600 TRX staked, locked | Muun |
+Measured per-swap Energy and Bandwidth are in [PoC results](#poc-results-nile). What those
+figures cost depends far more on how the Energy behind them is acquired than on the figures
+themselves.
 
 ### Acquiring Energy is the dominant cost decision
+Staking yields far less than secondary sources suggest. Measured from mainnet, the
+180,000,000,000 daily Energy pool divides across 18,783,198,139 staked TRX — **9.58 Energy
+per staked TRX per day**. At ≈ 150,000 Energy per swap that is **≈ 15,700 TRX locked to
+support one swap per day**; 100 swaps/day would need ≈ 1.57M TRX (≈ $420,000) in stake.
 
-Staking yields far less than secondary sources suggest. Measured from `wallet/getaccountresource` on 2026-08-25, mainnet divides its 180,000,000,000 daily Energy pool across 18,783,198,139 staked TRX — **9.58 Energy per staked TRX per day**. At ≈ 150,000 Energy per swap that is **≈ 15,700 TRX locked to support one swap per day**, so 100 swaps/day would require ≈ 1.57M TRX (≈ $420,000 at $0.27) locked in stake.
-
-The three options, per 150,000-Energy claim:
-
-| Route | Cost | Nature |
+| Route | Cost per 150,000-Energy claim | Nature |
 |---|---|---|
-| Burn TRX | ≈ 15 TRX (~$4) per claim | permanent loss, no capital lock-up |
-| Stake | ≈ 15,700 TRX locked per daily claim | recoverable after a 14-day unstake, so the real cost is opportunity cost |
-| Rent (JustLend et al.) | ≈ 50–80% below burn | someone else's stake, priced between the two |
+| Burn TRX | ≈ 15 TRX (~$4) | permanent loss, no capital locked |
+| Stake | ≈ 15,700 TRX locked per daily claim | recoverable after a 14-day unstake, so the cost is opportunity cost |
+| Rent | ≈ 50–80% below burn | someone else's stake, priced between the two |
 
-Staking wins on a pure opportunity-cost basis for steady volume — 15,700 TRX locked costs roughly $0.60/day at a 5% cost of capital, against $4/day burned — but it ties up six figures of TRX to do so. **Rental is very likely the right instrument for both the relayer and the sponsor**, which promotes it from the operational footnote it was in [Alternatives](#alternatives-considered-and-rejected) to a first-order part of the design. Open question 1 below — whether delegated Energy can pay the origin's share — therefore matters more than it first appeared: if rented Energy cannot back the sponsor, the sponsor must stake, and the gateway becomes materially more expensive to operate.
+Staking wins on opportunity cost for steady volume — 15,700 TRX locked costs roughly
+$0.60/day at 5% cost of capital against $4/day burned — but ties up six figures of TRX to do
+it. **Rental is very likely the right instrument for both the relayer and the sponsor**,
+which promotes it from an operational footnote to a first-order part of the design, and
+makes open question 1 below (whether delegated Energy can pay an origin's share) load-bearing:
+if it cannot, the sponsor must stake.
 
-Bandwidth is the same story (1.61 per staked TRX/day, so ≈ 214 TRX locked to yield one 345-byte transaction per day), which is the quantitative reason the design leans on the free 600/day quota rather than delegating Bandwidth.
+Bandwidth is the same story at 1.61 per staked TRX/day — ≈ 214 TRX locked per daily
+transaction — which is the quantitative reason the design leans on the free 600/day quota
+instead of delegating Bandwidth.
 
-The `lock`-slot optimization in [Part 1](#post-glamsterdam-optimization) applies here for the same reason and with the same shape — a bounded pool of reusable non-zero reservation slots avoids re-initializing storage — but the saving is TRON's ordinary `SSTORE` differential rather than a Glamsterdam-scale state-growth charge, so it is worth materially less. Not a priority.
+The `lock`-slot optimization described [for Ethereum](#post-glamsterdam-optimization) applies
+here for the same reason, but saves only TRON's ordinary `SSTORE` differential rather than a
+Glamsterdam-scale state-growth charge. Not a priority.
+
+## Why sponsorship survives the nested call
+The whole emergency exit rests on one property of TRON's fee accounting: **the entry
+contract's `consume_user_resource_percent` governs Energy consumed in nested calls too.**
+The gateway calls the vault, which calls USDT, and the USDT transfer is most of the Energy.
+If each frame were billed under its own contract's setting, USDT's setting would govern that
+Energy and the free exit would collapse into the paid floor.
+
+This cannot be established through the real USDT contract, because its setting differs by
+network: mainnet USDT (`TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`) is at `30`, the Nile test
+deployment (`TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf`) at `0`. Under per-frame billing the Nile
+contract would sponsor its own transfer and the test would pass for a reason that does not
+hold on mainnet.
+
+So it was established with two contracts under our own control, deliberately owned by
+*different* accounts: `ProbeInner` (`percent = 100`, a tunable keccak loop) and `ProbeOuter`
+(`percent = 0`, no state, calls `ProbeInner`). Energy charged to one origin is then
+unambiguously distinguishable from Energy charged to the other.
+
+| Call | Total Energy | Origin paid | Caller burned TRX |
+|---|---:|---:|---:|
+| `ProbeInner.burn(100)` direct | 25,079 | 0 | 2.5079 |
+| `ProbeOuter.run(100)` | 25,524 | **25,524** | **0** |
+| `ProbeInner.burn(5)` direct | 6,279 | 0 | 0.6279 |
+| `ProbeOuter.run(5)` | 6,724 | **6,724** | **0** |
+
+**Attribution is transaction-level, against the entry contract.** `ProbeOuter`'s origin paid
+100% of the Energy, including every unit spent inside a `percent = 100` contract owned by
+someone else. Entered directly, identical work billed entirely to the caller.
+
+One incidental result is worth keeping: a zero-TRX account can reach the VM even when the
+call ultimately fails. An early attempt executed, consumed 607 Energy charged wholly to the
+origin, and terminated in `OUT_OF_ENERGY` only because a preceding test had drained the
+sponsor — the exhaustion mode described under **Sponsor exhaustion during a legitimate
+claim**, not a counterexample.
+
+### What the measurements establish
+
+Beyond the Energy and Bandwidth figures already given: the TIP-712 round trip works —
+signatures produced off-chain over the digest returned by the deployed vault's
+`claimDigest()` recover correctly under the TIP-712 domain — and the toolchain question is
+settled. Foundry compiles for the TVM under a separate profile pinned to 0.8.24 / Paris,
+TronWeb handles deployment and calls, and `viem` is used only for secp256k1 signing.
+TronBox is not needed.
+
+### Open questions
+
+1. **Delegated Energy as the origin's share.** Can a sponsor pay the origin's share out of
+   Energy *delegated to it* — rented, rather than staked by the sponsor itself? At 9.58
+   Energy per staked TRX this decides whether a gateway can be backed by rental or needs six
+   figures of locked TRX. Delegation is known to move an Energy *allowance* correctly, but
+   that is delegation feeding a *caller*, not an origin's share.
+2. **Garbage-claim Energy**, to bound the griefing cost and set `origin_energy_limit`
+   tightly rather than leaving the 10,000,000 default.
+3. **Delivery to an unactivated destination**: expected to work from the TRC-20 semantics,
+   but not exercised.
+4. **Real USDT totals.** The cold/warm delta matches the real contract exactly, but absolute
+   figures must be re-measured against real USDT before mainnet.
+5. **Mainnet resource parameters.** Burn rates are identical on Nile and mainnet, but Nile
+   yields ~74 Energy per staked TRX against mainnet's ~9.58, so stake sizing does not
+   transfer.
 
 
-## Verification plan
+# What it costs
+Market data from the trailing 30 days (2026-07-28 to 2026-08-26): ETH at its median of
+$1908.94, TRX at $0.331, and Ethereum effective gas prices sampled from
+12,687 transactions across 40 blocks in that window. Regenerate with `npm run costs`;
+full breakdown in [`reports/COST_REPORT.md`](reports/COST_REPORT.md).
 
-### Experiment 0 — the load-bearing assumption — RESOLVED, design holds
+The two chains price work in structurally different ways, and that matters more than the
+absolute numbers. **Ethereum has a fee market**: effective gas ran **0.111 gwei at p50, 2.000
+at p90, 3.662 at p99** — a 33x spread traversable within a day. **TRON has none**: Energy is a
+flat 100 sun and Bandwidth 1,000 sun/byte, both governance-set, so there is no percentile to
+quote. Every caller pays the same rate in the same block, and the only thing moving a TRON fee
+in dollars is the TRX price, which ranged 6% across the window against ETH's 36%.
 
-**Does the entry contract's `consume_user_resource_percent` govern Energy consumed in nested calls?**
-
-The gateway calls the vault, which calls USDT — and the USDT transfer is the majority of the Energy. If TRON attributes Energy per call frame using each frame's own contract settings, then USDT's own setting governs that Energy and the zero-cost emergency exit collapses to tier C.
-
-**The test must not be run through the real USDT contract.** Queried 2026-08-25, mainnet USDT (`TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t`) has `consume_user_resource_percent = 30` while the Nile test USDT (`TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf`) — the same `TetherToken` implementation — has `0`. Under per-frame attribution the Nile deployment would sponsor its own transfer Energy and the experiment would pass for a reason that does not hold on mainnet. Tether nominally subsidising 70% on mainnet is also not something to lean on: their origin account cannot hold enough staked Energy to cover global USDT volume, so in practice the shortfall falls back to callers, which is why an ordinary USDT transfer still burns ≈ 6.5 TRX.
-
-**Method.** Two contracts under our own control, so neither hypothesis can be masked by a third party's settings ([`tron/contracts/Probe.sol`](tron/contracts/Probe.sol)):
-
-- `ProbeInner` — `consume_user_resource_percent = 100`, origin `MUUN`. A tunable keccak loop plus one `SSTORE`.
-- `ProbeOuter` — `consume_user_resource_percent = 0`, origin `ENERGY_SPONSOR`. Holds no state; `run(n)` only calls `ProbeInner.burn(n)`.
-
-The two origins are *different accounts*, so Energy charged to one is unambiguously distinguishable from Energy charged to the other.
-
-**Result** (Nile, 2026-08-25, `receipt.*` fields, run at n=100 and again at n=5):
-
-| Call | Total Energy | Origin paid | Caller staked Energy | Caller burned TRX |
+| Path | Ethereum @ p50 | Ethereum @ p99 | TRON (burned) | TRON (rented, −70%) |
 |---|---:|---:|---:|---:|
-| `MUUN → ProbeInner.burn(100)` direct | 25,079 | 0 | 0 | 2.5079 |
-| `MUUN → ProbeOuter.run(100)` | 25,524 | **25,524** | 0 | **0** |
-| `MUUN → ProbeInner.burn(5)` direct | 6,279 | 0 | 0 | 0.6279 |
-| `MUUN → ProbeOuter.run(5)` | 6,724 | **6,724** | 0 | **0** |
+| Happy path, warm recipient | $0.046 | $1.52 | $2.37 | $0.710 |
+| Happy path, cold recipient | $0.067 | $2.21 | $2.86 | $0.859 |
+| Emergency exit | $0.139 | $4.61 | $2.90 | $0.869 |
 
-**Attribution is transaction-level, against the entry contract.** `ProbeOuter`'s origin paid 100% of the transaction's Energy — including every unit consumed inside `ProbeInner`, a contract set to `percent = 100` and owned by a *different* account. Entered directly, the identical work billed entirely to the caller. The sponsored-gateway design holds.
+**The emergency exit is free to the user on both chains** — these are what the *sponsoring
+party* spends, and that is the property the whole design exists to buy.
 
-**The zero-TRX end-to-end case passed.** A freshly activated account holding nothing, with its full 600 Bandwidth quota, called the sponsored gateway:
+**Ethereum is currently cheaper, by roughly an order of magnitude at median gas.** That
+inverts the usual assumption, but it is a claim about today's gas prices rather than about the
+designs: at p99 the gap narrows to about 2x, and Ethereum's is the number that moves
+without warning. TRON's does not, which has its own operational value — a quote made at lock
+time is still correct at claim time.
 
-| Field | Value |
-|---|---|
-| `result` | `SUCCESS` |
-| `energy_usage_total` | 5,741 |
-| `origin_energy_usage` | **5,741** |
-| caller staked Energy / burned TRX | **0 / 0** |
-| transaction `fee` | **0 TRX** |
-| caller TRX before → after | **0 → 0** |
-
-This reproduces the Ethereum PoC's headline assertion — *the emergency claimant held zero native balance before and after, and needed no prerequisite transaction* — on TRON, with no paymaster, no bundler, no EIP-7702 delegation, and no third party at claim time. The one thing it needs that Ethereum's does not is that the account be activated ([Account activation](#account-activation-is-the-one-real-regression)).
-
-Two secondary findings came out of the same run, both of which change operational guidance:
-
-- **An earlier zero-TRX attempt proved a 0-TRX account can reach the VM even when the call ultimately fails.** It was accepted by the network and executed, consuming 607 Energy charged wholly to the origin with 0 TRX burned by the caller, terminating in `OUT_OF_ENERGY` only because the preceding test had drained the sponsor — a live demonstration of the exhaustion mode described under [Sponsor exhaustion](#sponsor-exhaustion-during-a-legitimate-claim), not a counterexample to attribution.
-- **The free 600 Bandwidth/day is worth roughly one contract call, and a failed attempt consumes it.** A bare `TriggerSmartContract` cost 312 Bandwidth; the account was then left with 288 and its next attempt was rejected outright at validation with `Account resource insufficient error`. A *real* claim is worse: carrying a 65-byte signature it consumed **571 of the 600**, leaving 29 Bandwidth of headroom. So a zero-TRX claimant gets **exactly one attempt per 24 hours, and only just**. This makes the sponsor-Energy preflight in recovery tooling mandatory rather than merely prudent: a wasted broadcast costs the user their only shot for a day. It also raises the value of delegating a small Bandwidth allocation to `P` in tier B, which the cost model had dismissed.
-
-### Settled by the PoC
-
-2-5 and 8 of the original list are done and are recorded above:
-
-- **Energy measured** for `lock`, for `claimBySig` into cold and warm recipients, and for the
-  sponsored gateway route. See [PoC results](#poc-results-nile).
-- **Bandwidth measured**: 571 of the 600 free daily quota for a signature-carrying claim.
-- **TIP-712 round-trip** verified: signatures produced off-chain by `viem` over the digest from
-  the deployed vault's `claimDigest()` recover correctly under the TIP-712 domain.
-- **Zero-TRX relay end to end**, with the full Ethereum assertion set reproduced.
-- **Toolchain**: Foundry compiles for the TVM from `tron/` with its own profile pinned to
-  0.8.24 / Paris, and TronWeb handles deployment and calls. TronBox turned out to be
-  unnecessary. `viem` is retained solely for secp256k1 signing.
-
-### Still open
-
-1. **Delegated Energy as the origin's share.** Can the sponsor pay the origin's share out of
-   Energy *delegated to it* (e.g. rented from JustLend), or only out of its own stake? With
-   staking at ~9.58 Energy per TRX per day on mainnet, this decides whether the gateway can
-   be backed by rental or needs six figures of locked TRX. **This is now the most important
-   open question in the design.** Note the PoC did establish that delegation moves an Energy
-   *allowance* as expected — the deploy step parks the sponsor's stake on another account and
-   takes it back — but that is delegation feeding a *caller*, not an origin's share.
-2. **Garbage-claim Energy**, to bound the griefing cost and set `origin_energy_limit` tightly.
-3. **Locked delegation**: confirm `UnDelegateResource` is rejected before `lock_period` elapses,
-   and that a reservation `expiry` inside the lock window cannot be stranded.
-4. **Delivery to an unactivated destination**: confirm the TRC-20 payout succeeds with no
-   activation surcharge. Expected from the TRC-20 semantics but not exercised.
-5. **Real USDT totals.** The vault was measured against a replica; the cold/warm delta matches
-   the real contract exactly, but absolute figures must be re-measured against real USDT.
-6. **Mainnet resource parameters.** Burn rates are identical on Nile and mainnet, but Nile
-   yields ~74 Energy per staked TRX against mainnet's ~9.58, so stake sizing does not transfer.
-
-
----
+One caveat carries weight: the Ethereum figures come from a Glamsterdam devnet and include
+EIP-8037 state-growth pricing not live on mainnet, the `97,920` gas cold-recipient premium
+above all. Read that column as *once Glamsterdam ships*, not as a quote for today.
 
 ## Sources
 
