@@ -34,15 +34,53 @@ await Promise.all([
   assertContract(publicClient, tokenAddress, "MockUSDT"),
 ]);
 
-const [owner, configuredToken, freeLiquidity, latestBlock] = await Promise.all([
-  publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName: "owner" }),
-  publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName: "token" }),
-  publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName: "freeLiquidity" }),
+const vaultRead = (functionName, args = []) =>
+  publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName, args });
+
+const [
+  owner,
+  configuredToken,
+  freeLiquidity,
+  latestBlock,
+  entryPointAddress,
+  exitCost,
+  inFlightBefore,
+  vaultEth,
+  vaultDeposit,
+] = await Promise.all([
+  vaultRead("owner"),
+  vaultRead("token"),
+  vaultRead("freeLiquidity"),
   publicClient.getBlock(),
+  vaultRead("entryPoint"),
+  vaultRead("EMERGENCY_EXIT_COST"),
+  vaultRead("inFlight"),
+  publicClient.getBalance({ address: vaultAddress }),
+  vaultRead("sponsorshipDeposit"),
 ]);
 if (getAddress(owner) !== muun.address) throw new Error("MUUN_PRIVATE_KEY does not control vault owner");
 if (getAddress(configuredToken) !== tokenAddress) throw new Error("TOKEN_ADDRESS does not match vault token");
 if (freeLiquidity < amount) throw new Error("vault has insufficient free mUSDT liquidity");
+
+// `lock` now also gates on sponsorship solvency and on the paymaster being staked. Check both
+// here so a failure reads as a funding problem rather than an opaque revert.
+const entryPointAbi = await artifactAbi("IEntryPoint.sol", "IEntryPoint");
+const depositInfo = await publicClient.readContract({
+  address: getAddress(entryPointAddress),
+  abi: entryPointAbi,
+  functionName: "getDepositInfo",
+  args: [vaultAddress],
+});
+if (!depositInfo.staked) throw new Error("vault is not staked on the EntryPoint; lock will revert");
+
+const requiredAfterLock = (inFlightBefore + 2n) * exitCost;
+if (vaultEth + vaultDeposit < requiredAfterLock) {
+  throw new Error(
+    `vault holds ${vaultEth + vaultDeposit} wei but needs ${requiredAfterLock} wei to cover ` +
+      `${inFlightBefore + 1n} in-flight swap(s) plus the standing top-up reserve; ` +
+      "send ETH to the vault before locking",
+  );
+}
 
 const swapId = freshSwapId();
 const expiry = latestBlock.timestamp + ttl;

@@ -26,7 +26,6 @@ import {
 const vaultAddress = getAddress(requiredEnv("VAULT_ADDRESS"));
 const tokenAddress = getAddress(requiredEnv("TOKEN_ADDRESS"));
 const entryPointAddress = getAddress(requiredEnv("ENTRY_POINT_ADDRESS"));
-const paymasterAddress = getAddress(requiredEnv("RECOVERY_PAYMASTER_ADDRESS"));
 const accountImplementation = getAddress(requiredEnv("SIMPLE_7702_ACCOUNT_ADDRESS"));
 const recipient = getAddress(requiredEnv("RECOVERY_RECIPIENT_ADDRESS"));
 const muunKey = privateKeyEnv("MUUN_PRIVATE_KEY");
@@ -41,7 +40,6 @@ const { account: muun, publicClient, walletClient: muunWallet } = clients(muunKe
 const { account: bundler, walletClient: bundlerWallet } = clients(bundlerKey);
 const vaultAbi = await artifactAbi("MuunUSDTVault.sol", "MuunUSDTVault");
 const tokenAbi = await artifactAbi("MockUSDT.sol", "MockUSDT");
-const paymasterAbi = await artifactAbi("RecoveryPaymaster.sol", "RecoveryPaymaster");
 const entryPointAbi = await artifactAbi("IEntryPoint.sol", "IEntryPoint");
 const accountAbi = await artifactAbi("Simple7702Account.sol", "Simple7702Account");
 
@@ -50,65 +48,93 @@ const [entryPointCode] = await Promise.all([
   assertContract(publicClient, entryPointAddress, "EntryPoint"),
   assertContract(publicClient, vaultAddress, "MuunUSDTVault"),
   assertContract(publicClient, tokenAddress, "MockUSDT"),
-  assertContract(publicClient, paymasterAddress, "RecoveryPaymaster"),
   assertContract(publicClient, accountImplementation, "Simple7702Account"),
 ]);
 
+const vaultRead = (functionName, args = []) =>
+  publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName, args });
+
 const [
   owner,
-  paymasterVault,
-  paymasterEntryPoint,
+  vaultEntryPoint,
+  vaultAccountImplementation,
   implementationEntryPoint,
   claimantEthBefore,
   feeEstimate,
   maxCostCap,
+  exitGasEnvelope,
+  inFlightBefore,
+  vaultEthBalance,
   availableDeposit,
-] =
-  await Promise.all([
-    publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName: "owner" }),
-    publicClient.readContract({ address: paymasterAddress, abi: paymasterAbi, functionName: "vault" }),
-    publicClient.readContract({ address: paymasterAddress, abi: paymasterAbi, functionName: "entryPoint" }),
-    publicClient.readContract({ address: accountImplementation, abi: accountAbi, functionName: "entryPoint" }),
-    publicClient.getBalance({ address: claimant.address }),
-    publicClient.estimateFeesPerGas(),
-    publicClient.readContract({
-      address: paymasterAddress,
-      abi: paymasterAbi,
-      functionName: "maxCostPerUserOp",
-    }),
-    publicClient.readContract({
-      address: entryPointAddress,
-      abi: entryPointAbi,
-      functionName: "balanceOf",
-      args: [paymasterAddress],
-    }),
-  ]);
+  depositInfo,
+] = await Promise.all([
+  vaultRead("owner"),
+  vaultRead("entryPoint"),
+  vaultRead("accountImplementation"),
+  publicClient.readContract({ address: accountImplementation, abi: accountAbi, functionName: "entryPoint" }),
+  publicClient.getBalance({ address: claimant.address }),
+  publicClient.estimateFeesPerGas(),
+  vaultRead("EMERGENCY_EXIT_COST"),
+  vaultRead("EXIT_GAS_ENVELOPE"),
+  vaultRead("inFlight"),
+  publicClient.getBalance({ address: vaultAddress }),
+  vaultRead("sponsorshipDeposit"),
+  publicClient.readContract({
+    address: entryPointAddress,
+    abi: entryPointAbi,
+    functionName: "getDepositInfo",
+    args: [vaultAddress],
+  }),
+]);
 if (getAddress(owner) !== muun.address) throw new Error("MUUN_PRIVATE_KEY does not control vault owner");
-if (getAddress(paymasterVault) !== vaultAddress) throw new Error("paymaster is configured for another vault");
-if (getAddress(paymasterEntryPoint) !== entryPointAddress) throw new Error("paymaster EntryPoint mismatch");
+if (getAddress(vaultEntryPoint) !== entryPointAddress) throw new Error("vault EntryPoint mismatch");
+if (getAddress(vaultAccountImplementation) !== accountImplementation) {
+  throw new Error(
+    "vault pins a different 7702 delegate; SIMPLE_7702_ACCOUNT_ADDRESS does not match the vault",
+  );
+}
 if (getAddress(implementationEntryPoint) !== entryPointAddress) throw new Error("account EntryPoint mismatch");
 if (claimantEthBefore !== 0n) throw new Error("recovery claimant must hold exactly zero ETH");
 
-const verificationGas = bigintEnv("RECOVERY_VERIFICATION_GAS_LIMIT", 350_000n);
-const callGas = bigintEnv("RECOVERY_CALL_GAS_LIMIT", 350_000n);
-const paymasterVerificationGas = bigintEnv("PAYMASTER_VERIFICATION_GAS_LIMIT", 350_000n);
+// The paymaster reads its own storage during validation, so it must be staked for a bundler to
+// accept the operation, and `lock` refuses new swaps while it is not.
+if (!depositInfo.staked) throw new Error("vault is not staked on the EntryPoint");
+
+// Solvency for the swap about to be locked: one budget for it, plus the standing top-up reserve.
+const requiredAfterLock = (inFlightBefore + 2n) * maxCostCap;
+const backing = vaultEthBalance + availableDeposit;
+if (backing < requiredAfterLock) {
+  const shortfall = requiredAfterLock - backing;
+  console.log(`staging ${shortfall} wei on the vault to cover the next lock`);
+  await sendAndMeasure(publicClient, () =>
+    muunWallet.sendTransaction({ to: vaultAddress, value: shortfall }),
+  );
+}
+
+const verificationGas = bigintEnv("RECOVERY_VERIFICATION_GAS_LIMIT", 250_000n);
+const callGas = bigintEnv("RECOVERY_CALL_GAS_LIMIT", 250_000n);
+const paymasterVerificationGas = bigintEnv("PAYMASTER_VERIFICATION_GAS_LIMIT", 100_000n);
 const preVerificationGas = bigintEnv("PRE_VERIFICATION_GAS", 100_000n);
+// Kept at zero: validation returns an empty context, so postOp is never called. It is named here
+// so it cannot drift out of the maxCost formula below.
+const paymasterPostOpGas = 0n;
 const maxPriorityFeePerGas = bigintEnv(
   "MAX_PRIORITY_FEE_PER_GAS",
   feeEstimate.maxPriorityFeePerGas ?? 1_000_000_000n,
 );
 const maxFeePerGas = bigintEnv("MAX_FEE_PER_GAS", feeEstimate.maxFeePerGas ?? maxPriorityFeePerGas);
-const declaredMaxCost =
-  (verificationGas + callGas + paymasterVerificationGas + preVerificationGas) * maxFeePerGas;
-if (declaredMaxCost > maxCostCap) {
+const declaredGas =
+  verificationGas + callGas + paymasterVerificationGas + paymasterPostOpGas + preVerificationGas;
+const declaredMaxCost = declaredGas * maxFeePerGas;
+if (declaredGas > exitGasEnvelope) {
   throw new Error(
-    `declared UserOperation maxCost ${declaredMaxCost} wei exceeds paymaster cap ${maxCostCap} wei; ` +
-      "deploy a paymaster with a higher MAX_COST_PER_USER_OP or lower the gas/fee envelope",
+    `declared gas ${declaredGas} exceeds the vault's EXIT_GAS_ENVELOPE ${exitGasEnvelope}`,
   );
 }
-if (availableDeposit <= declaredMaxCost) {
+if (declaredMaxCost > maxCostCap) {
   throw new Error(
-    `paymaster deposit ${availableDeposit} wei does not exceed UserOperation maxCost ${declaredMaxCost} wei`,
+    `declared UserOperation maxCost ${declaredMaxCost} wei exceeds EMERGENCY_EXIT_COST ${maxCostCap} wei; ` +
+      "lower the gas/fee envelope or redeploy with a higher MAX_SPONSORED_FEE_PER_GAS",
   );
 }
 
@@ -136,6 +162,16 @@ const locked = await sendAndMeasure(publicClient, () =>
   }),
 );
 
+// The deposit is repaired after the lock, never inside handleOps: the EntryPoint debits the
+// paymaster before validation runs, so an operation cannot depend on a top-up in the same bundle.
+const depositAfterLock = await vaultRead("sponsorshipDeposit");
+if (depositAfterLock < declaredMaxCost) {
+  console.log(`topping up the EntryPoint deposit (${depositAfterLock} < ${declaredMaxCost} wei)`);
+  await sendAndMeasure(publicClient, () =>
+    muunWallet.writeContract({ address: vaultAddress, abi: vaultAbi, functionName: "topUp" }),
+  );
+}
+
 const [userOpNonce, authorizationNonce, depositBefore] = await Promise.all([
   publicClient.readContract({
     address: entryPointAddress,
@@ -148,7 +184,7 @@ const [userOpNonce, authorizationNonce, depositBefore] = await Promise.all([
     address: entryPointAddress,
     abi: entryPointAbi,
     functionName: "balanceOf",
-    args: [paymasterAddress],
+    args: [vaultAddress],
   }),
 ]);
 
@@ -164,9 +200,9 @@ const outerCall = encodeFunctionData({
   args: [vaultAddress, 0n, innerCall],
 });
 const paymasterAndData = concatHex([
-  paymasterAddress,
+  vaultAddress,
   toHex(paymasterVerificationGas, { size: 16 }),
-  toHex(0n, { size: 16 }),
+  toHex(paymasterPostOpGas, { size: 16 }),
 ]);
 const accountGasLimits = pack128(verificationGas, callGas);
 const gasFees = pack128(maxPriorityFeePerGas, maxFeePerGas);
@@ -248,7 +284,7 @@ const [claimantEthAfter, recipientTokenAfter, reservedAfter, reservationAfter, d
   publicClient.readContract({ address: tokenAddress, abi: tokenAbi, functionName: "balanceOf", args: [recipient] }),
   publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName: "reserved" }),
   publicClient.readContract({ address: vaultAddress, abi: vaultAbi, functionName: "reservations", args: [swapId] }),
-  publicClient.readContract({ address: entryPointAddress, abi: entryPointAbi, functionName: "balanceOf", args: [paymasterAddress] }),
+  publicClient.readContract({ address: entryPointAddress, abi: entryPointAbi, functionName: "balanceOf", args: [vaultAddress] }),
   publicClient.getCode({ address: claimant.address }),
   publicClient.getBalance({ address: beneficiary }),
   publicClient.getBalance({ address: bundler.address }),
@@ -266,9 +302,28 @@ if (claimantEthAfter !== 0n) throw new Error("claimant received or spent ETH");
 if (recipientTokenAfter - recipientTokenBefore !== amount) throw new Error("recovery token delta is incorrect");
 if (reservedAfter !== reservedBefore) throw new Error("reserved total did not return to baseline");
 if (reservationAfter !== ZERO_BYTES32) throw new Error("reservation was not deleted");
-if (sponsoredCost !== userOpEvent.args.actualGasCost) throw new Error("paymaster deposit delta mismatch");
+if (sponsoredCost !== userOpEvent.args.actualGasCost) throw new Error("vault deposit delta mismatch");
 if (beneficiaryCredit !== sponsoredCost) throw new Error("beneficiary did not receive EntryPoint fees");
 if ((codeAfter ?? "0x").toLowerCase() !== expectedDelegation) throw new Error("7702 delegation code mismatch");
+
+const [inFlightAfter, requiredAfter] = await Promise.all([
+  vaultRead("inFlight"),
+  vaultRead("requiredSponsorship"),
+]);
+if (inFlightAfter !== inFlightBefore) throw new Error("in-flight counter did not return to baseline");
+if (depositAfter < requiredAfter) throw new Error("deposit no longer backs the remaining swaps");
+
+// One sponsored attempt per claimant: the EntryPoint has advanced this sender's nonce, and the
+// vault declines the sequence it would now accept. Checked by eth_call, so it costs nothing.
+const retryOp = { ...userOp, nonce: 1n, signature: "0x" };
+const retryRejection = await publicClient.readContract({
+  address: vaultAddress,
+  abi: vaultAbi,
+  functionName: "sponsorshipRejection",
+  args: [retryOp, declaredMaxCost],
+});
+const rejectNonce = await vaultRead("REJECT_NONCE");
+if (retryRejection !== rejectNonce) throw new Error("a second sponsored attempt was not declined");
 
 const reportPath = await writeReport("eth-recovery-path.json", {
   network: "Platåberget Glamsterdam",
@@ -288,8 +343,13 @@ const reportPath = await writeReport("eth-recovery-path.json", {
     actualGasCost: userOpEvent.args.actualGasCost,
     actualGasUsed: userOpEvent.args.actualGasUsed,
   },
-  paymasterDepositBefore: depositBefore,
-  paymasterDepositAfter: depositAfter,
+  vaultDepositBefore: depositBefore,
+  vaultDepositAfter: depositAfter,
+  emergencyExitCost: maxCostCap,
+  exitGasEnvelope,
+  declaredGas,
+  declaredMaxCost,
+  vaultEthBalanceBefore: vaultEthBalance,
   claimantEthBefore,
   claimantEthAfter,
   assertions: {
@@ -298,6 +358,9 @@ const reportPath = await writeReport("eth-recovery-path.json", {
     reservedReturnedToBaseline: true,
     reservationDeleted: true,
     paymasterPaidGas: true,
+    inFlightReturnedToBaseline: true,
+    depositStillBacksRemainingSwaps: true,
+    secondSponsoredAttemptDeclined: true,
     beneficiaryReceivedEntryPointFees: true,
     delegationInstalled: true,
   },

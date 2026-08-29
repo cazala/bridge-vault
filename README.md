@@ -6,8 +6,9 @@ how USDT actually reaches the user once the BTC side resolves — on two chains:
 | | Ethereum (Platåberget Glamsterdam) | TRON (Nile) |
 |---|---|---|
 | Happy path | `lock`, then a relayed EIP-712 `claimBySig` | `lock`, then a relayed TIP-712 `claimBySig` |
-| Emergency exit | zero-ETH EIP-7702 + ERC-4337 `claimSelf`, sponsored by `RecoveryPaymaster` | zero-TRX call through `SponsoredClaimGateway`, deployed at `consume_user_resource_percent = 0` |
+| Emergency exit | zero-ETH EIP-7702 + ERC-4337 `claimSelf`, sponsored by the vault itself | zero-TRX call through `SponsoredClaimGateway`, deployed at `consume_user_resource_percent = 0` |
 | Who can trigger the exit | the claimant, via a bundler | **anyone**, at zero cost |
+| Funding assured at swap time | **yes** — `lock` reverts unless the exit budget is present and unwithdrawable | no — sponsorship is a flag Muun can switch off |
 
 The adaptor-signature protocol itself is emulated on both chains; neither report presents
 that step as BTC latency.
@@ -30,14 +31,26 @@ Generated reports, one per chain, written to separate files:
 
 | Path | Step | Gas used | UserOp actual gas |
 |---|---|---:|---:|
-| Happy | `lock` | 147,863 | n/a |
-| Happy | `claimBySig` (warm recipient) | 69,713 | n/a |
-| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 |
+| Happy | `lock` | 157,377 | n/a |
+| Happy | `claimBySig` (warm recipient) | 70,016 | n/a |
+| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 480,029 | 332,127 |
 
-Happy-path total with an initialized recipient balance: **217,576 gas**. The first
-delivery into a zero-balance recipient cost `167,633` for `claimBySig` against `69,713`
-on repeat — a `97,920` Glamsterdam state-growth charge. The emergency claimant held
-**0 ETH before and after**.
+Happy-path total into an initialized recipient balance: **227,393 gas**; into a fresh one,
+**325,313**, the difference being the `97,920` Glamsterdam state-growth charge for the
+recipient's first token balance. The emergency claimant held **0 ETH before and after**, and
+EntryPoint charged the vault **0.00114 ETH** — 3.3% of the 0.035 ETH reserved for that exit.
+
+`lock` costs `9,514` gas more than before the vault absorbed the paymaster. That is the
+EntryPoint deposit read that enforces the funding guarantee; the in-flight counter and the
+top-up heartbeat are free, sharing the storage word `lock` already writes.
+
+### The funding guarantee
+
+The vault holds the USDT *and* the ETH, and is its own ERC-4337 paymaster. `lock` reverts
+unless the ETH to sponsor that swap's emergency exit is already present, and no ETH path can
+then remove it. `npm run verify:eth` checks this against a live deployment: `lock` fails closed
+one wei below the requirement, and after the owner goes silent a single permissionless `topUp`
+— paid a bounty, so it does not rely on goodwill — funds every remaining exit.
 
 ### TRON, in energy
 

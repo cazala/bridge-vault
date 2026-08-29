@@ -94,10 +94,21 @@ const bandwidthFeeSun = param("getTransactionFee");
 const tron = JSON.parse(await readFile(resolve("reports", "tron-poc.json"), "utf8"));
 const bytesOf = (m) => m.bandwidthBytes ?? (m.bandwidthUsed || Math.round(m.bandwidthBurnedTrx * 1000));
 
+// Read from the measured run rather than hardcoded, so `npm run costs` tracks `npm run poc:eth`.
+const ethHappy = JSON.parse(await readFile(resolve("reports", "eth-happy-path.json"), "utf8"));
+const ethRecovery = JSON.parse(await readFile(resolve("reports", "eth-recovery-path.json"), "utf8"));
+const gasOf = (m) => Number(m.gasUsed);
+const happyMeasured = gasOf(ethHappy.lock) + gasOf(ethHappy.claimBySig);
+const happyRecipientWasCold = BigInt(ethHappy.recipientTokenBalanceBefore ?? 0) === 0n;
+// The cold/warm delta is the Glamsterdam EIP-8037 charge for creating the recipient's balance slot.
+const COLD_RECIPIENT_PREMIUM = 97_920;
 const ETH_WORK = {
-  "Happy path (`lock` + `claimBySig`, warm recipient)": 217_576,
-  "Happy path (cold recipient)": 147_863 + 167_633,
-  "Emergency exit (`lock` + sponsored 7702/4337 `claimSelf`)": 660_085,
+  "Happy path (`lock` + `claimBySig`, warm recipient)":
+    happyRecipientWasCold ? happyMeasured - COLD_RECIPIENT_PREMIUM : happyMeasured,
+  "Happy path (cold recipient)":
+    happyRecipientWasCold ? happyMeasured : happyMeasured + COLD_RECIPIENT_PREMIUM,
+  "Emergency exit (`lock` + sponsored 7702/4337 `claimSelf`)":
+    gasOf(ethRecovery.lock) + gasOf(ethRecovery.recovery),
 };
 const TRON_WORK = {
   "Happy path (`lock` + `claimBySig`, warm recipient)": {

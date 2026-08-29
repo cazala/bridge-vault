@@ -5,11 +5,12 @@
   "type": "module",
   "scripts": {
     "build": "node node_modules/@foundry-rs/forge/bin.mjs build",
+    "test": "node node_modules/@foundry-rs/forge/bin.mjs test",
     "build:tron": "node node_modules/@foundry-rs/forge/bin.mjs build --root tron",
     "deploy:plataberget": "node node_modules/@foundry-rs/forge/bin.mjs script script/Deploy.s.sol:Deploy --rpc-url plataberget --broadcast --slow --gas-estimate-multiplier 1500",
-    "deploy:paymaster": "node node_modules/@foundry-rs/forge/bin.mjs script script/DeployPaymaster.s.sol:DeployPaymaster --rpc-url plataberget --broadcast --slow --gas-estimate-multiplier 1500",
     "deploy:tron": "npm run build:tron && node scripts/tron/deploy.mjs",
     "poc:eth": "npm run build && node scripts/run-poc.mjs",
+    "verify:eth": "node scripts/verify-guarantee.mjs",
     "poc:tron": "npm run build:tron && node scripts/tron/run-poc.mjs && node scripts/tron/render-gas-report.mjs",
     "accounts:tron": "node scripts/tron/gen-accounts.mjs",
     "costs": "node scripts/cost-report.mjs && node scripts/cost-summary.mjs && node scripts/notion-doc.mjs",

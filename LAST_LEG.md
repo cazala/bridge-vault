@@ -21,8 +21,9 @@ resource model rather than a contract-level convention.
 | Reservation model | `reservation[swapId] = H(P, amount, expiry)` | identical |
 | Claim authorization | EIP-712 `Claim` signed by `p` | TIP-712 `Claim` signed by `p` |
 | Happy path | Muun relays `claimBySig` | identical |
-| Emergency exit | EIP-7702 delegation + ERC-4337 UserOp + `RecoveryPaymaster` | `SponsoredClaimGateway` at `consume_user_resource_percent = 0`, callable by anyone at zero cost |
-| Sponsor prefunds | ETH deposit in EntryPoint | TRX staked for Energy on the gateway's origin account |
+| Emergency exit | EIP-7702 delegation + ERC-4337 UserOp, sponsored by the vault itself | `SponsoredClaimGateway` at `consume_user_resource_percent = 0`, callable by anyone at zero cost |
+| Sponsor prefunds | ETH in the vault, reserved per in-flight swap and unwithdrawable | TRX staked for Energy on the gateway's origin account |
+| Funding assured at swap time | **yes** — `lock` reverts unless the exit budget is present | no — the sponsor's Energy can be depleted or switched off |
 | Sponsor's worst-case loss | ETH from the deposit | Energy only - staked TRX is never burned |
 | Third parties needed at claim time | a bundler | none |
 | Emergency claimant needs | nothing | one activated relay account, 1.1 TRX once per user |
@@ -34,23 +35,23 @@ Reports: [`reports/ETH_GAS_REPORT.md`](reports/ETH_GAS_REPORT.md),
 
 ## Cost at a glance
 
-Measured on both chains, priced at 30-day medians (ETH $1908.94,
-TRX $0.331, Ethereum gas 0.111 gwei):
+Measured on both chains, priced at 30-day medians (ETH $1912.27,
+TRX $0.332, Ethereum gas 0.125 gwei):
 
 | Path | Ethereum gas | cost | TRON Energy | cost | Borne by |
 |---|---:|---:|---:|---:|---|
-| Happy path, warm recipient | 217,576 | $0.046 | 61,661 | $2.37 | Muun |
-| Happy path, cold recipient | 315,496 | $0.067 | 76,661 | $2.86 | Muun |
-| Emergency exit | 660,085 | $0.139 | 77,731 | $2.90 | the sponsor — never the user |
+| Happy path, warm recipient | 227,393 | $0.054 | 61,661 | $2.38 | Muun |
+| Happy path, cold recipient | 325,313 | $0.078 | 76,661 | $2.87 | Muun |
+| Emergency exit | 637,406 | $0.152 | 77,731 | $2.91 | the sponsor — never the user |
 
 **The emergency exit never costs the user anything** on either chain — those figures are what
 the sponsoring party spends. If a user ever pays for their own exit, the TRON floor is
-**5.41 TRX (~$1.79)** — the claim alone, since the `lock` in the
+**5.41 TRX (~$1.80)** — the claim alone, since the `lock` in the
 rows above is Muun's, paid when the swap was set up.
 
 Two caveats worth carrying into the detail. Ethereum's number is the volatile one — gas ran
-0.111 gwei at p50 but 3.662 at p99, a 33x spread traversable within a day, which at p99 puts
-the happy path at $1.52 rather than $0.046. TRON has no fee market at all, so its cost is flat.
+0.125 gwei at p50 but 7.372 at p99, a 59x spread traversable within a day, which at p99 puts
+the happy path at $3.21 rather than $0.054. TRON has no fee market at all, so its cost is flat.
 And the Ethereum gas figures come from a Glamsterdam devnet, so they price *once Glamsterdam
 ships*, not today. Full breakdown under [What it costs](#what-it-costs).
 
@@ -151,9 +152,10 @@ Simple7702Account.execute(
 )
 ```
 
-A dedicated `RecoveryPaymaster`, pre-funded by Muun with ETH in EntryPoint, sponsors only valid emergency claims for live reservations belonging to the UserOperation sender `P`.
-
-The bundler is reimbursed in ETH by EntryPoint from the paymaster deposit. The user needs no ETH.
+**The vault is its own paymaster.** One contract holds the USDT and the ETH, implements
+`IPaymaster`, and sponsors only valid emergency claims for live reservations belonging to the
+UserOperation sender `P`. The bundler is reimbursed in ETH by EntryPoint from the vault's
+deposit. The user needs no ETH.
 
 ```mermaid
 sequenceDiagram
@@ -161,64 +163,195 @@ sequenceDiagram
     actor U as Recovery Tool
     participant B as 4337 Bundler
     participant E as EntryPoint
-    participant P as RecoveryPaymaster
-    participant V as USDT Vault
+    participant V as USDT Vault<br/>(also the paymaster)
     participant D as Destination
 
     Note over U: derive p = t + u
     Note over U: sign 7702 authorization + UserOperation
     U->>B: eth_sendUserOperation
     B->>E: handleOps(...)
-    E->>P: validatePaymasterUserOp()
-    P-->>E: sponsor
+    E->>V: validatePaymasterUserOp()
+    V-->>E: sponsor
     E->>V: P.execute → claimSelf(...)
     V->>D: USDT.transfer(destination, amount)
-    E-->>B: reimbursed in ETH
+    E-->>B: reimbursed in ETH from the vault's deposit
 ```
 
 If 4337 infrastructure is unavailable, possession of `p` remains the final escape hatch: the user can fund `P` with ETH and call `claimSelf` directly.
 
-## PoC results (Plataberget Glamsterdam)
+## The funding guarantee
 
-The Ethereum last leg was implemented and exercised end-to-end on Platåberget Glamsterdam on 2026-08-20. The run validated both the relayed happy path and the zero-ETH EIP-7702 + ERC-4337 emergency exit.
+Merging the paymaster into the vault exists to answer one question: *when you enter a swap, is
+the ETH that will pay for your emergency exit actually there?* With a separate paymaster it was
+not answerable — Muun could withdraw the deposit at any time, other users' exits could drain it,
+or it could simply be left to run dry.
 
-The adaptor/BTC completion was emulated locally, so the measured times below cover only Platåberget transaction inclusion. They are a single congested-devnet sample, not protocol latency guarantees.
+The merged vault enforces an invariant at the only place it can be established, `lock`:
+
+```text
+address(this).balance + entryPoint.balanceOf(vault)
+    >= (inFlight + 2) * EMERGENCY_EXIT_COST
+```
+
+One budget for the swap being opened, one for every other live reservation, and one standing
+reserve explained under [the paid top-up](#the-paid-top-up). **A swap cannot be opened unless its
+exit is funded**, and the ETH cannot then be withdrawn out from under it: every ETH exit path —
+the contract balance, the EntryPoint deposit, and the stake — is gated by the same inequality.
+That required implementing `IPaymaster` directly rather than inheriting `BasePaymaster`, whose
+`withdrawTo` and `unlockStake` are `onlyOwner` but **not `virtual`** and so cannot be gated.
+
+`lock` performs no deposit of its own. It reads the EntryPoint balance and reverts only when the
+ETH does not exist at all; when it exists but sits in the contract rather than the deposit, a
+permissionless `topUp()` moves it. That keeps the hot path a read: **`lock` went from 147,863 to
+157,389 gas, +9,526, or 6.4%** — a cold cross-contract read, which is irreducible because
+EntryPoint debits the deposit without notifying the vault.
+
+### The paid top-up
+
+Nothing would compel a stranger to spend gas repairing the deposit, so the contract pays them.
+`topUp()` is free for Muun at any time; for anyone else it unlocks once a heartbeat goes stale,
+and pays a bounty. The heartbeat is the timestamp of the last `lock`, packed into the accounting
+word that `lock` already writes, so it costs **zero extra SSTOREs** and needs no keeper
+transaction while Muun is operating. A stale heartbeat *is* the on-chain evidence that Muun
+stopped.
+
+**One top-up is enough for everyone.** Once Muun goes silent, `inFlight` is frozen at `N`, and the
+lock invariant guarantees `balance + deposit >= N * COST`. A single `topUp` moves the difference,
+and that transfer is possible exactly when the invariant holds. So the repair is one-shot, which
+is why one extra `COST` of standing reserve funds it rather than one per swap. Two guards keep it
+honest: the bounty is paid only if the call actually moved ETH, and never if paying it would drop
+the backing below `inFlight * COST`.
+
+Because EntryPoint debits the paymaster *before* validation runs, a UserOperation cannot depend on
+a top-up inside the same `handleOps`; the top-up must land first, which is exactly what a
+bounty-seeking searcher would submit.
+
+A non-owner calling `topUp()` before the interval elapses reverts, and the deposit is left
+untouched. That is deliberate — the bounty is not payable yet — but it is not the only route:
+`EntryPoint.depositTo(vault)` is itself permissionless, so anyone willing to forgo the bounty can
+fund the deposit directly at any time. Recovery tooling should know both paths.
+
+### What stops one user spending another's budget
+
+The paymaster does not choose the code that executes the exit — `P` signs its own 7702
+authorization — so three checks bound what any single claimant can consume:
+
+- **The delegate is pinned.** The sender's first 23 code bytes must equal
+  `0xef0100 ++ Simple7702Account`. Without this, `P` could delegate to a contract that burns the
+  whole call gas limit and reverts, leaving the reservation intact and repeating indefinitely.
+- **Every gas dimension is capped, not just their product.** EntryPoint adds
+  `preVerificationGas` to the charge *verbatim*, and the unused-gas penalty covers only
+  `callGasLimit` and `paymasterPostOpGasLimit`. A cap on `maxCost` alone therefore lets a
+  self-bundling claimant inflate `preVerificationGas`, pin the charged price with an uncapped
+  priority fee, and extract the whole budget on an otherwise honest, *successful* exit. So
+  `preVerificationGas`, `verificationGasLimit`, `callGasLimit`,
+  `paymasterVerificationGasLimit` and `maxPriorityFeePerGas` are each capped, and
+  `paymasterPostOpGasLimit` must be zero.
+- **`userOp.nonce` must be 0.** EntryPoint increments the nonce during validation, so this allows
+  exactly one sponsored operation per `P` — and `P = T + U` is fresh per swap. It costs nothing:
+  a per-swap "sponsorship consumed" flag would have to be written during validation, and
+  `IPaymaster` warns that bundlers reject paymasters that change state there.
+
+Together these give the invariant that actually holds, which is *not* `deposit >= inFlight * COST`
+— that breaks the moment a sponsored operation is charged while `inFlight` is unchanged:
+
+> `balance + deposit >= unsponsoredInFlight * EMERGENCY_EXIT_COST`
+
+Each swap draws at most once and at most `COST`, so after `k` draws the remaining reservations
+still hold their full budgets.
+
+### Sizing, and the one hole that remains
+
+`EMERGENCY_EXIT_COST` must cover the EntryPoint **prefund** — the sum of all five gas limits times
+`maxFeePerGas`, debited before validation — not the actual cost. It is expressed as
+`EXIT_GAS_ENVELOPE × MAX_SPONSORED_FEE_PER_GAS`, deployed here as `700,000 × 50 gwei =
+0.035 ETH` per in-flight swap.
+
+That capital is **locked, not spent**, and released as each swap resolves: 50 concurrent swaps
+lock 1.75 ETH, 200 lock 7 ETH. For comparison, the TRON locked-delegation option
+[rejected below](#possible-improvement-locked-resource-delegation) costs ~$1,670 *per concurrent
+swap*, roughly 25x more.
+
+The hole is that a wei constant only insures up to a gas-price ceiling — 50 gwei here. Above it no
+bundler will take the operation and the exit fails on price rather than on funding, leaving the
+documented fallback of funding `P` directly. On-chain adaptivity is impossible because `BASEFEE`
+is a banned opcode in 4337 validation. See
+[Possible improvement: a claim tip](#possible-improvement-a-claim-tip).
+
+## PoC results (Platåberget Glamsterdam)
+
+The Ethereum last leg was implemented and exercised end-to-end on Platåberget Glamsterdam on
+2026-08-28, with the merged vault/paymaster. The run validated the relayed happy path, the
+zero-ETH EIP-7702 + ERC-4337 emergency exit, and the funding guarantee itself.
+
+The adaptor/BTC completion was emulated locally, so the measured times below cover only
+Platåberget transaction inclusion. They are a single congested-devnet sample, not protocol latency
+guarantees.
 
 ### Deployed contracts
 
 | Contract | Address |
 |---|---|
 | EntryPoint v0.9 | [`0x71c413Bb5615797878ca8a0994B1A14Fe71C4071`](https://dora.plataberget.ethpandaops.io/address/0x71c413Bb5615797878ca8a0994B1A14Fe71C4071) |
-| `Simple7702Account` | [`0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07`](https://dora.plataberget.ethpandaops.io/address/0x17D2Ac35aDBA2937509055F0e8cf82Ca2f978d07) |
-| `MockUSDT` | [`0xf52534062480e6aB51890d1a81c71118B74a1E43`](https://dora.plataberget.ethpandaops.io/address/0xf52534062480e6aB51890d1a81c71118B74a1E43) |
-| `MuunUSDTVault` | [`0x9397F430FAf9aE2760A258579F38F8cC91F9a240`](https://dora.plataberget.ethpandaops.io/address/0x9397F430FAf9aE2760A258579F38F8cC91F9a240) |
-| `RecoveryPaymaster` | [`0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E`](https://dora.plataberget.ethpandaops.io/address/0xa2C846b9979a7144a9cFB0CCAC787BCc0923000E) |
+| `Simple7702Account` | [`0x6c1f93cd1bf9598cb4b3497c1ed3198f74e73d29`](https://dora.plataberget.ethpandaops.io/address/0x6c1f93cd1bf9598cb4b3497c1ed3198f74e73d29) |
+| `MockUSDT` | [`0x5068a761fed4cd8861154dbef3fde5862c551135`](https://dora.plataberget.ethpandaops.io/address/0x5068a761fed4cd8861154dbef3fde5862c551135) |
+| `MuunUSDTVault` (vault + paymaster) | [`0xc7fdd832dda29f96cd89245f772e23f88844d8b0`](https://dora.plataberget.ethpandaops.io/address/0xc7fdd832dda29f96cd89245f772e23f88844d8b0) |
 
-The canonical v0.9 EntryPoint address had no code on the network, so the PoC deployed the pinned `eth-infinitism/account-abstraction` v0.9.0 implementation. The vault was initialized with `1,000,000 mUSDT`; the current paymaster was funded with a `0.1 ETH` EntryPoint deposit and allows at most `0.05 ETH` of declared cost per UserOperation.
+The canonical v0.9 EntryPoint address had no code on the network, so the PoC deployed the pinned
+`eth-infinitism/account-abstraction` v0.9.0 implementation. The vault was initialized with
+`1,000,000 mUSDT`, staged with `0.5 ETH`, and staked with `0.1 ETH` at a one-day unstake delay —
+the paymaster reads its own storage during validation, so ERC-7562 requires it to be staked, and
+`lock` refuses new swaps while it is not.
 
 ### Results
+
 | Path | Step | Gas used | UserOp actual gas | Blocks | Approx. inclusion |
 |---|---|---:|---:|---:|---:|
-| Happy | `lock` | 147,863 | n/a | 2 | 15.871 s |
-| Happy | `claimBySig` | 69,713 | n/a | 1 | 9.318 s |
-| Recovery | `lock` | 147,863 | n/a | 2 | 10.803 s |
-| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 512,222 | 374,343 | 1 | 8.169 s |
+| Happy | `lock` | 157,377 | n/a | 2 | 11.142 s |
+| Happy | `claimBySig` (warm recipient) | 70,016 | n/a | 1 | 8.128 s |
+| Recovery | `lock` | 157,377 | n/a | 1 | 5.268 s |
+| Recovery | EIP-7702 + ERC-4337 `claimSelf` (warm recipient) | 480,029 | 332,127 | 1 | 7.800 s |
 
-Happy path into an already-initialized recipient balance: **217,576 gas** total. Emergency
-path including its lock: **660,085** outer gas, for which EntryPoint charged the paymaster
-**0.008099502074902041 ETH** at the run's gas price.
+Happy path into an already-initialized recipient balance: **227,393 gas** total; into a fresh one,
+**325,313**, the difference being the 97,920-gas Glamsterdam state-growth charge for creating the
+recipient's token balance slot. Emergency path including its lock: **637,406** outer gas, for
+which EntryPoint charged the vault **0.001140108977849112 ETH** at the run's gas price.
 
-The first delivery into a zero-balance recipient cost `167,633` for `claimBySig` against
-`69,713` on repeat. That **97,920 gas** difference is the Glamsterdam state-growth charge for
-initialising the recipient's token balance slot. `lock` was unchanged, because the PoC
-creates a fresh reservation slot every swap either way.
+That charge is **3.3% of the 0.035 ETH budget reserved for it** — the reserve is sized for a
+50 gwei ceiling, not for the gas price on the day. An earlier run into a *cold* recipient
+measured `167,936` for `claimBySig` and `420,255` UserOperation gas, still only 3.4% of the
+budget.
 
-Everything landed within one or two blocks, roughly 8–18 seconds by block timestamp.
+`lock` rose from `147,863` before the merge to `157,377`. The **+9,514 gas** is the EntryPoint
+deposit read plus the staked check; the in-flight counter and the heartbeat are free, because they
+pack into the accounting word `lock` already writes. (`lock` varies by a few gas between runs with
+the zero-byte count of a random `swapId`.)
 
-Assertions confirmed: both paths delivered exactly 10 mUSDT to the chosen destination; each
-reservation was deleted and `reserved` returned to baseline; the emergency claimant held
-**0 ETH before and after** with no prerequisite transaction; and the paymaster deposit fell
-while the bundler was reimbursed and the EIP-7702 delegation installed.
+Everything landed within one or two blocks, roughly 5–11 seconds by block timestamp.
+
+### The guarantee, verified on chain
+
+`npm run verify:eth` exercises the three properties the merge exists to buy, against the live
+deployment; the results are reproduced in
+[`reports/ETH_GAS_REPORT.md`](reports/ETH_GAS_REPORT.md).
+
+| Property | Result |
+|---|---|
+| `lock` fails closed when the exit budget does not exist | reverted `SponsorshipUnderfunded` at exactly one wei below the requirement |
+| One paid top-up funds every live exit after Muun goes silent | 2 swaps locked with the deposit never topped up; once the heartbeat went stale an unrelated account called `topUp` and the deposit reached the full `0.07 ETH` required |
+| The repair is self-motivating | the third party netted **0.005 ETH** against **0.0002 ETH** of gas — a 25x incentive, so it does not depend on goodwill |
+| Reservations release without the owner | both were refunded permissionlessly after expiry |
+
+Assertions confirmed in the main run: both paths delivered exactly 10 mUSDT to the chosen
+destination; each reservation was deleted and `reserved` and `inFlight` returned to baseline; the
+emergency claimant held **0 ETH before and after** with no prerequisite transaction; the vault's
+deposit fell by exactly the EntryPoint's `actualGasCost` while the bundler was reimbursed and the
+EIP-7702 delegation was installed; the deposit still backed every remaining swap afterwards; and a
+second sponsored attempt for the same claimant was declined.
+
+67 Foundry tests cover the same properties off chain, including a fuzzed invariant over
+lock/claim/refund/top-up/withdraw sequences, a malicious 7702 delegate, and a self-bundling
+claimant maximising every gas dimension the caps allow.
 
 ## Post-Glamsterdam optimization
 
@@ -226,6 +359,39 @@ The vault uses a fresh `reservations[swapId]` storage entry for each swap, which
 
 A later optimization could use a bounded pool of non-zero reusable reservation slots. Under the current EIP-8037 parameters, avoiding creation of a new storage slot after warm-up could save roughly **~98k state gas per lock**, minus small slot-management overhead. It is not required for correctness, and is not implemented here.
 
+The same reasoning is already applied to the accounting word: reserved liquidity, the in-flight
+counter and the heartbeat share one slot that is kept permanently non-zero by a `+1` offset, so
+the EIP-8037 slot-creation charge is paid once at deployment and every later update is a
+modification.
+
+## Expiry is a protocol parameter
+
+The vault's `expiry` is the mirror of the BTC-side adaptor timelock: the user obtains `p` only
+when the BTC side settles, and if it does not, Muun ends up controlling `T + U` and reclaims the
+liquidity through `refund`. The safety property is therefore *"vault expiry sits safely after the
+BTC timelock"* — a relationship between two timelocks that the vault cannot observe, so it is
+deliberately **not** enforced in contract code, where any constant would only be a guess at the
+BTC side.
+
+It is enforced instead by how Muun picks `expiry`, and by the wallet checking before the BTC point
+of no return that the reservation exists **and** that its expiry leaves enough margin for an
+emergency exit. The wallet must call `isReservation(...)` there anyway, so the margin check rides
+along with one that already exists.
+
+## Possible improvement: a claim tip
+
+Not implemented, recorded because it closes the gas-price ceiling above.
+
+Add a `tip` field to the EIP-712 `Claim` struct and have `claimBySig` pay `amount - tip` to the
+recipient and `tip` to `msg.sender`. `claimBySig` is already permissionless and
+broadcaster-independent, so this makes relaying profitable for any searcher, with no ETH pool, no
+bundler, no stake and no capital locked.
+
+Its real advantage is denomination. The tip is paid in USDT and chosen at claim time, so a user
+facing a gas spike simply re-signs at a higher tip — the adaptivity a wei constant fixed at
+deployment can never have, given the paymaster cannot read `BASEFEE`. It would turn the Ethereum
+story into TRON's: free in the normal case, with a small floor paid out of the payout that depends
+on nobody.
 
 ---
 
@@ -651,9 +817,18 @@ If the sponsor's Energy is insufficient mid-call, the shortfall falls back to th
 
 ### Trust residue
 
-Muun can switch sponsorship off at any time by changing `consume_user_resource_percent`, or simply let the sponsor's Energy run dry. Ethereum's paymaster deposit cannot be withdrawn mid-flight in quite the same way, so this is a slightly weaker default — worth stating rather than papering over.
+Muun can switch sponsorship off at any time by changing `consume_user_resource_percent`, or simply let the sponsor's Energy run dry.
 
-What it is not is a risk to funds. The reservation is committed on chain, the claim signature is unforgeable, and `claimBySig` is permissionless, so a defecting Muun cannot strand a payout; it can only stop subsidising the transaction that releases it. The user's exposure is the **~$2** of TRX it then costs to broadcast the claim themselves.
+**This is now the weaker of the two chains, and the comparison has inverted.** An earlier version
+of this document claimed the opposite, on the grounds that an Ethereum paymaster deposit cannot be
+withdrawn mid-flight. That was wrong twice over: the deposit *was* withdrawable by Muun at will,
+and the merged vault has since made it genuinely unwithdrawable. On Ethereum the ETH backing a
+live reservation cannot be removed by anyone, `lock` refuses swaps it cannot fund, and a stranger
+is paid to repair the deposit if Muun stops. TRON has no equivalent — sponsorship there remains a
+mutable flag on a contract Muun controls. Bringing TRON to parity would mean a comparable
+commitment device; nothing in the current design provides one.
+
+What neither is, is a risk to funds. The reservation is committed on chain, the claim signature is unforgeable, and `claimBySig` is permissionless, so a defecting Muun cannot strand a payout; it can only stop subsidising the transaction that releases it. The user's exposure is the **~$2** of TRX it then costs to broadcast the claim themselves.
 
 
 ## Cost model
@@ -751,30 +926,30 @@ TronBox is not needed.
 
 
 # What it costs
-Market data from the trailing 30 days (2026-07-28 to 2026-08-26): ETH at its median of
-$1908.94, TRX at $0.331, and Ethereum effective gas prices sampled from
-12,687 transactions across 40 blocks in that window. Regenerate with `npm run costs`;
+Market data from the trailing 30 days (2026-07-29 to 2026-08-28): ETH at its median of
+$1912.27, TRX at $0.332, and Ethereum effective gas prices sampled from
+13,700 transactions across 40 blocks in that window. Regenerate with `npm run costs`;
 full breakdown in [`reports/COST_REPORT.md`](reports/COST_REPORT.md).
 
 The two chains price work in structurally different ways, and that matters more than the
-absolute numbers. **Ethereum has a fee market**: effective gas ran **0.111 gwei at p50, 2.000
-at p90, 3.662 at p99** — a 33x spread traversable within a day. **TRON has none**: Energy is a
+absolute numbers. **Ethereum has a fee market**: effective gas ran **0.125 gwei at p50, 2.043
+at p90, 7.372 at p99** — a 59x spread traversable within a day. **TRON has none**: Energy is a
 flat 100 sun and Bandwidth 1,000 sun/byte, both governance-set, so there is no percentile to
 quote. Every caller pays the same rate in the same block, and the only thing moving a TRON fee
 in dollars is the TRX price, which ranged 6% across the window against ETH's 36%.
 
 | Path | Ethereum @ p50 | Ethereum @ p99 | TRON (burned) | TRON (rented, −70%) |
 |---|---:|---:|---:|---:|
-| Happy path, warm recipient | $0.046 | $1.52 | $2.37 | $0.710 |
-| Happy path, cold recipient | $0.067 | $2.21 | $2.86 | $0.859 |
-| Emergency exit | $0.139 | $4.61 | $2.90 | $0.869 |
+| Happy path, warm recipient | $0.054 | $3.21 | $2.38 | $0.713 |
+| Happy path, cold recipient | $0.078 | $4.59 | $2.87 | $0.862 |
+| Emergency exit | $0.152 | $8.99 | $2.91 | $0.873 |
 
 **The emergency exit is free to the user on both chains** — these are what the *sponsoring
 party* spends, and that is the property the whole design exists to buy.
 
 **Ethereum is currently cheaper, by roughly an order of magnitude at median gas.** That
 inverts the usual assumption, but it is a claim about today's gas prices rather than about the
-designs: at p99 the gap narrows to about 2x, and Ethereum's is the number that moves
+designs: at p99 the gap narrows to about 1x, and Ethereum's is the number that moves
 without warning. TRON's does not, which has its own operational value — a quote made at lock
 time is still correct at claim time.
 
