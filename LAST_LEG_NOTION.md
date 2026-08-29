@@ -203,7 +203,7 @@ That required implementing `IPaymaster` directly rather than inheriting `BasePay
 `lock` performs no deposit of its own. It reads the EntryPoint balance and reverts only when the
 ETH does not exist at all; when it exists but sits in the contract rather than the deposit, a
 permissionless `topUp()` moves it. That keeps the hot path a read: **`lock` went from 147,863 to
-157,389 gas, +9,526, or 6.4%** — a cold cross-contract read, which is irreducible because
+157,377 gas, +9,514, or 6.4%** — a cold cross-contract read, which is irreducible because
 EntryPoint debits the deposit without notifying the vault.
 
 ### The paid top-up
