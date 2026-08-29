@@ -10,7 +10,9 @@ const [happy, recovery] = await Promise.all([
   readJson("eth-recovery-path.json"),
 ]);
 // The guarantee run is optional: `npm run poc:eth` does not produce it.
-const guarantee = await readJson("eth-guarantee.json").catch(() => null);
+let guarantee = await readJson("eth-guarantee.json").catch(() => null);
+// Ignore a payload written by an older schema rather than failing the whole render.
+if (guarantee && guarantee.lockFailsClosed?.depositAtRevert === undefined) guarantee = null;
 
 const approximateInclusion = (metric) =>
   metric.approximateSecondsToInclusion ??
@@ -20,23 +22,20 @@ const row = (path, step, metric, actualGas = "n/a") =>
 
 const happyTotal = BigInt(happy.lock.gasUsed) + BigInt(happy.claimBySig.gasUsed);
 const recoveryTotal = BigInt(recovery.lock.gasUsed) + BigInt(recovery.recovery.gasUsed);
-const guaranteeSection = (g) => {
-  const t = g.singleTopUpFreesEveryone;
-  return `## The funding guarantee
+const guaranteeSection = (g) => `## The funding guarantee
 
-Produced by \`npm run verify:eth\` against the live deployment.
+Produced by the guarantee verification run against the live deployment.
 
 | Property | Result |
 |---|---|
-| \`lock\` fails closed when the exit budget does not exist | reverted \`${g.lockFailsClosed.revertedWith}\` at ${formatEther(BigInt(g.lockFailsClosed.backingAtRevert))} ETH backing, one wei below the ${formatEther(BigInt(g.lockFailsClosed.requiredForNextLock))} ETH required |
-| One paid top-up funds every live exit after the owner goes silent | ${t.swapsLocked} swaps locked with the deposit at ${formatEther(BigInt(t.depositBeforeRescue))} ETH; a third party's single \`topUp\` raised it to ${formatEther(BigInt(t.depositAfterRescue))} ETH against ${formatEther(BigInt(t.requiredSponsorship))} ETH required |
-| The repair is self-motivating | the caller netted **${formatEther(BigInt(t.rescuerNetGain))} ETH** against **${formatEther(BigInt(t.rescueGasCost))} ETH** of gas |
-| Reservations release without the owner | both refunded permissionlessly after expiry |
+| \`lock\` fails closed when the deposit cannot cover the swap | reverted \`${g.lockFailsClosed.revertedWith}\` at ${formatEther(BigInt(g.lockFailsClosed.depositAtRevert))} ETH, one wei short of the ${formatEther(BigInt(g.lockFailsClosed.requiredForNextLock))} ETH required |
+| Anyone can restore it | \`${g.anyoneCanRestore.by}\` credited the deposit through \`EntryPoint.depositTo\` and the next \`lock\` succeeded, with no vault code involved |
+| The budget is not extractable | the owner could not withdraw ${formatEther(BigInt(g.backingNotWithdrawable.attempted))} ETH from the deposit — reverted \`${g.backingNotWithdrawable.revertedWith}\` |
+| Reservations release without the owner | refunded permissionlessly by \`${g.permissionlessRefund.by}\` after expiry |
 
-EMERGENCY_EXIT_COST \`${formatEther(BigInt(g.emergencyExitCost))} ETH\`, top-up interval \`${g.topUpInterval}s\`, bounty \`${formatEther(BigInt(g.topUpBounty))} ETH\`.
+EMERGENCY_EXIT_COST \`${formatEther(BigInt(g.emergencyExitCost))} ETH\`.
 
 `;
-};
 
 const explorer = "https://dora.plataberget.ethpandaops.io";
 const addressRow = (name, envName) => {

@@ -3,46 +3,68 @@ pragma solidity ^0.8.28;
 
 import { VaultTestBase } from "./VaultTestBase.sol";
 import { MuunUSDTVault } from "../contracts/MuunUSDTVault.sol";
+import { PackedUserOperation } from "account-abstraction/interfaces/PackedUserOperation.sol";
 
 contract SponsorshipFundingTest is VaultTestBase {
     // --- the lock-time solvency gate --------------------------------------------------------
 
     function test_lock_succeedsAtExactBoundary() public {
-        vm.deal(address(vault), 2 * COST);
+        _setDeposit(COST);
         _lock(bytes32("a"), _defaultExpiry());
         assertEq(vault.inFlight(), 1);
     }
 
     function test_lock_revertsOneWeiBelowBoundary() public {
-        vm.deal(address(vault), 2 * COST - 1);
+        _setDeposit(COST - 1);
         vm.prank(owner);
         vm.expectRevert(
             abi.encodeWithSelector(
-                MuunUSDTVault.SponsorshipUnderfunded.selector, 2 * COST, 2 * COST - 1
+                MuunUSDTVault.SponsorshipUnderfunded.selector, COST, COST - 1
             )
         );
         vault.lock(bytes32("a"), claimant, AMOUNT, _defaultExpiry());
     }
 
-    /// The requirement is one budget per live swap plus the standing top-up reserve.
+    /// One budget per live reservation, this one included.
     function test_lock_requirementGrowsWithInFlight() public {
-        vm.deal(address(vault), 3 * COST);
+        _setDeposit(2 * COST);
         _lock(bytes32("a"), _defaultExpiry());
         _lock(bytes32("b"), _defaultExpiry());
 
         vm.prank(owner);
         vm.expectRevert(
             abi.encodeWithSelector(
-                MuunUSDTVault.SponsorshipUnderfunded.selector, 4 * COST, 3 * COST
+                MuunUSDTVault.SponsorshipUnderfunded.selector, 3 * COST, 2 * COST
             )
         );
         vault.lock(bytes32("c"), claimant, AMOUNT, _defaultExpiry());
     }
 
-    /// Deposit and staged balance are interchangeable for the gate.
-    function test_lock_countsDepositAndBalanceTogether() public {
-        vm.deal(address(vault), COST);
-        _fundDeposit(COST);
+    /// The pin for the whole design: the EntryPoint debits the deposit and nothing else, so ETH
+    /// sitting in the contract must not let a swap through.
+    function test_lock_ignoresTheContractBalanceEntirely() public {
+        _setDeposit(0);
+        vm.deal(address(vault), 100 ether);
+
+        vm.prank(owner);
+        vm.expectRevert(
+            abi.encodeWithSelector(MuunUSDTVault.SponsorshipUnderfunded.selector, COST, 0)
+        );
+        vault.lock(bytes32("a"), claimant, AMOUNT, _defaultExpiry());
+    }
+
+    /// Anyone can restore the vault's ability to open swaps, without touching vault code.
+    function test_thirdPartyDepositUnblocksLock() public {
+        _setDeposit(0);
+        vm.prank(owner);
+        vm.expectRevert();
+        vault.lock(bytes32("a"), claimant, AMOUNT, _defaultExpiry());
+
+        address stranger = address(0x5747);
+        vm.deal(stranger, 1 ether);
+        vm.prank(stranger);
+        entryPoint.depositTo{ value: COST }(address(vault));
+
         _lock(bytes32("a"), _defaultExpiry());
         assertEq(vault.inFlight(), 1);
     }
@@ -56,139 +78,21 @@ contract SponsorshipFundingTest is VaultTestBase {
         vault.lock(bytes32("a"), claimant, AMOUNT, _defaultExpiry());
     }
 
-    // --- topUp ------------------------------------------------------------------------------
-
-    function test_topUp_movesExactlyTheGapAndIsIdempotent() public {
-        _lock(bytes32("a"), _defaultExpiry());
-        _lock(bytes32("b"), _defaultExpiry());
-
-        uint256 balBefore = address(vault).balance;
-        vm.prank(owner);
-        vault.topUp();
-
-        assertEq(vault.sponsorshipDeposit(), 2 * COST, "deposit covers both swaps");
-        assertEq(address(vault).balance, balBefore - 2 * COST, "moved exactly the gap");
-
-        uint256 balAfter = address(vault).balance;
-        vm.prank(owner);
-        vault.topUp();
-        assertEq(address(vault).balance, balAfter, "second call is a no-op");
-    }
-
-    function test_topUp_ownerNeverPaid() public {
-        _lock(bytes32("a"), _defaultExpiry());
-        uint256 before = owner.balance;
-        vm.prank(owner);
-        vault.topUp();
-        assertEq(owner.balance, before, "owner receives no bounty");
-    }
-
-    function test_topUp_strangerRevertsBeforeIntervalElapses() public {
-        _lock(bytes32("a"), _defaultExpiry());
-        address stranger = address(0x5747);
-
-        vm.prank(stranger);
-        vm.expectRevert(
-            abi.encodeWithSelector(
-                MuunUSDTVault.TopUpNotDue.selector, vault.heartbeat() + TOPUP_INTERVAL
-            )
-        );
-        vault.topUp();
-    }
-
-    function test_topUp_strangerPaidOnceHeartbeatIsStale() public {
-        _lock(bytes32("a"), _defaultExpiry());
-        address stranger = address(0x5747);
-
-        vm.warp(block.timestamp + TOPUP_INTERVAL + 1);
-        vm.prank(stranger);
-        vault.topUp();
-
-        assertEq(vault.sponsorshipDeposit(), COST, "deposit repaired");
-        assertEq(stranger.balance, TOPUP_BOUNTY, "caller was paid");
-    }
-
-    /// A stale heartbeat must not make the bounty farmable with no-op calls.
-    function test_topUp_noBountyWhenNothingMoved() public {
-        _lock(bytes32("a"), _defaultExpiry());
-        vm.prank(owner);
-        vault.topUp();
-
-        vm.warp(block.timestamp + TOPUP_INTERVAL + 1);
-        address stranger = address(0x5747);
-        vm.prank(stranger);
-        vm.expectRevert(MuunUSDTVault.NothingToTopUp.selector);
-        vault.topUp();
-    }
-
-    /// The bounty is paid out of the standing reserve, never out of a reservation's budget.
-    function test_topUp_bountyNeverBreachesSolvency() public {
-        vm.deal(address(vault), 2 * COST);
-        _lock(bytes32("a"), _defaultExpiry());
-
-        // Leave exactly one budget and nothing spare.
-        vm.deal(address(vault), COST);
-        vm.warp(block.timestamp + TOPUP_INTERVAL + 1);
-
-        address stranger = address(0x5747);
-        vm.prank(stranger);
-        vm.expectRevert();
-        vault.topUp();
-
-        assertEq(stranger.balance, 0);
-    }
-
-    function test_topUp_acceptsValue() public {
-        _lock(bytes32("a"), _defaultExpiry());
-        vm.deal(address(vault), 0);
-
-        vm.prank(owner);
-        vault.topUp{ value: COST }();
-        assertEq(vault.sponsorshipDeposit(), COST);
-    }
-
-    // --- the property the standing reserve exists for ---------------------------------------
-
-    /// After the owner stops acting, one permissionless, paid top-up must leave the deposit
-    /// sufficient for every live reservation to exit.
-    function test_oneTopUpSufficesForEveryoneAfterOwnerDisappears() public {
-        uint256 n = 5;
-        vm.deal(address(vault), (n + 1) * COST);
-        for (uint256 i = 0; i < n; i++) {
-            _lock(bytes32(i + 1), _defaultExpiry());
-        }
-        assertEq(vault.inFlight(), n);
-        assertEq(vault.sponsorshipDeposit(), 0, "owner never topped up");
-
-        vm.warp(block.timestamp + TOPUP_INTERVAL + 1);
-        address rescuer = address(0x2E5C);
-        vm.prank(rescuer);
-        vault.topUp();
-
-        assertGe(
-            vault.sponsorshipDeposit(), n * COST, "one top-up funds every remaining exit"
-        );
-        assertEq(rescuer.balance, TOPUP_BOUNTY, "rescuer was paid");
-    }
-
     // --- withdrawal gating ------------------------------------------------------------------
 
-    function test_withdrawETH_balanceBranchGated() public {
-        vm.deal(address(vault), 2 * COST);
+    /// The contract balance backs nothing, so it can always be swept.
+    function test_withdrawETH_balanceBranchIsUngated() public {
         _lock(bytes32("a"), _defaultExpiry());
+        vm.deal(address(vault), 5 ether);
 
         vm.prank(owner);
-        vm.expectRevert();
-        vault.withdrawETH(payable(owner), COST + 1, false);
-
-        vm.prank(owner);
-        vault.withdrawETH(payable(owner), COST, false);
-        assertEq(address(vault).balance, COST);
+        vault.withdrawETH(payable(owner), 5 ether, false);
+        assertEq(address(vault).balance, 0);
+        assertGe(vault.sponsorshipDeposit(), vault.requiredSponsorship());
     }
 
     function test_withdrawETH_depositBranchGated() public {
-        vm.deal(address(vault), 0);
-        _fundDeposit(2 * COST);
+        _setDeposit(2 * COST);
         _lock(bytes32("a"), _defaultExpiry());
 
         vm.prank(owner);
@@ -200,20 +104,43 @@ contract SponsorshipFundingTest is VaultTestBase {
         assertEq(vault.sponsorshipDeposit(), COST);
     }
 
-    /// Draining the deposit while leaving the ETH in the contract must not pass the gate.
-    function test_withdrawETH_cannotShuffleBetweenPools() public {
-        vm.deal(address(vault), 0);
-        _fundDeposit(2 * COST);
+    /// A balance that covers the requirement must not unlock the deposit.
+    function test_withdrawETH_balanceCannotUnlockTheDeposit() public {
+        _setDeposit(COST);
         _lock(bytes32("a"), _defaultExpiry());
+        vm.deal(address(vault), 100 ether);
 
         vm.prank(owner);
         vm.expectRevert();
-        vault.withdrawETH(payable(owner), 2 * COST, true);
+        vault.withdrawETH(payable(owner), COST, true);
     }
 
     function test_withdrawETH_onlyOwner() public {
         vm.expectRevert(MuunUSDTVault.NotOwner.selector);
         vault.withdrawETH(payable(address(this)), 1, false);
+    }
+
+    /// The deposit is one EntryPoint entry serving one role. A UserOperation naming the vault as
+    /// its own sender is the only way a third party could reach it without holding a reservation,
+    /// and it cannot: the vault has no `validateUserOp` and no `fallback`.
+    function test_vaultCannotBeChargedAsAUserOpSender() public {
+        _lock(bytes32("a"), _defaultExpiry());
+        uint256 depositBefore = vault.sponsorshipDeposit();
+
+        PackedUserOperation memory op;
+        op.sender = address(vault);
+        op.nonce = 0;
+        op.accountGasLimits = _pack(VGL_CAP, CGL_CAP);
+        op.preVerificationGas = PVG_CAP;
+        op.gasFees = _pack(1 gwei, 10 gwei);
+
+        PackedUserOperation[] memory ops = new PackedUserOperation[](1);
+        ops[0] = op;
+        vm.prank(bundler, bundler);
+        vm.expectRevert();
+        entryPoint.handleOps(ops, payable(bundler));
+
+        assertEq(vault.sponsorshipDeposit(), depositBefore, "deposit untouched");
     }
 
     // --- stake gating -----------------------------------------------------------------------
@@ -261,27 +188,6 @@ contract SponsorshipFundingTest is VaultTestBase {
         assertEq(vault.inFlight(), 0);
     }
 
-    function test_lockRefreshesHeartbeatInTheSameWord() public {
-        _lock(bytes32("a"), _defaultExpiry());
-        assertEq(vault.heartbeat(), block.timestamp);
-
-        vm.warp(block.timestamp + 5000);
-        _lock(bytes32("b"), _defaultExpiry());
-        assertEq(vault.heartbeat(), block.timestamp, "refreshed by the lock SSTORE");
-    }
-
-    /// Consuming a reservation must not clobber the heartbeat.
-    function test_consumePreservesHeartbeat() public {
-        bytes32 swapId = bytes32("a");
-        uint48 expiry = _defaultExpiry();
-        _lock(swapId, expiry);
-        uint256 hb = vault.heartbeat();
-
-        vm.warp(uint256(expiry) + 1);
-        vault.refund(swapId, claimant, AMOUNT, expiry);
-        assertEq(vault.heartbeat(), hb);
-    }
-
     function test_countersDecrementOnClaimSelf() public {
         bytes32 swapId = bytes32("a");
         uint48 expiry = _defaultExpiry();
@@ -326,7 +232,7 @@ contract SponsorshipFundingTest is VaultTestBase {
 
     function testFuzz_countersTrackGhostState(uint8 nRaw) public {
         uint256 n = bound(uint256(nRaw), 1, 20);
-        vm.deal(address(vault), (n + 1) * COST);
+        _setDeposit((n + 1) * COST);
 
         uint48 expiry = _defaultExpiry();
         for (uint256 i = 0; i < n; i++) {

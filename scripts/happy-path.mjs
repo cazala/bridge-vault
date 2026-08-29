@@ -73,12 +73,12 @@ const depositInfo = await publicClient.readContract({
 });
 if (!depositInfo.staked) throw new Error("vault is not staked on the EntryPoint; lock will revert");
 
-const requiredAfterLock = (inFlightBefore + 2n) * exitCost;
-if (vaultEth + vaultDeposit < requiredAfterLock) {
+const requiredAfterLock = (inFlightBefore + 1n) * exitCost;
+if (vaultDeposit < requiredAfterLock) {
   throw new Error(
-    `vault holds ${vaultEth + vaultDeposit} wei but needs ${requiredAfterLock} wei to cover ` +
-      `${inFlightBefore + 1n} in-flight swap(s) plus the standing top-up reserve; ` +
-      "send ETH to the vault before locking",
+    `vault's EntryPoint deposit is ${vaultDeposit} wei but needs ${requiredAfterLock} wei to ` +
+      `cover ${inFlightBefore + 1n} in-flight swap(s); ` +
+      "credit it with EntryPoint.depositTo(vault) before locking",
   );
 }
 

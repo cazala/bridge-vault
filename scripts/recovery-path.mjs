@@ -100,14 +100,20 @@ if (claimantEthBefore !== 0n) throw new Error("recovery claimant must hold exact
 // accept the operation, and `lock` refuses new swaps while it is not.
 if (!depositInfo.staked) throw new Error("vault is not staked on the EntryPoint");
 
-// Solvency for the swap about to be locked: one budget for it, plus the standing top-up reserve.
-const requiredAfterLock = (inFlightBefore + 2n) * maxCostCap;
-const backing = vaultEthBalance + availableDeposit;
-if (backing < requiredAfterLock) {
-  const shortfall = requiredAfterLock - backing;
-  console.log(`staging ${shortfall} wei on the vault to cover the next lock`);
+// One budget per live reservation, the one about to be locked included. depositTo is
+// permissionless, so this credits the vault's deposit without going through vault code.
+const requiredAfterLock = (inFlightBefore + 1n) * maxCostCap;
+if (availableDeposit < requiredAfterLock) {
+  const shortfall = requiredAfterLock - availableDeposit;
+  console.log(`crediting ${shortfall} wei to the vault's EntryPoint deposit`);
   await sendAndMeasure(publicClient, () =>
-    muunWallet.sendTransaction({ to: vaultAddress, value: shortfall }),
+    muunWallet.writeContract({
+      address: entryPointAddress,
+      abi: entryPointAbi,
+      functionName: "depositTo",
+      args: [vaultAddress],
+      value: shortfall,
+    }),
   );
 }
 
@@ -162,13 +168,12 @@ const locked = await sendAndMeasure(publicClient, () =>
   }),
 );
 
-// The deposit is repaired after the lock, never inside handleOps: the EntryPoint debits the
-// paymaster before validation runs, so an operation cannot depend on a top-up in the same bundle.
+// `lock` itself guarantees this, so a shortfall here is a bug rather than something to repair.
 const depositAfterLock = await vaultRead("sponsorshipDeposit");
 if (depositAfterLock < declaredMaxCost) {
-  console.log(`topping up the EntryPoint deposit (${depositAfterLock} < ${declaredMaxCost} wei)`);
-  await sendAndMeasure(publicClient, () =>
-    muunWallet.writeContract({ address: vaultAddress, abi: vaultAbi, functionName: "topUp" }),
+  throw new Error(
+    `deposit ${depositAfterLock} wei is below the operation's maxCost ${declaredMaxCost} wei ` +
+      "even though lock succeeded; the funding guarantee is not holding",
   );
 }
 

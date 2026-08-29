@@ -8,47 +8,47 @@ Run date: `2026-08-29`
 | Contract | Address |
 |---|---|
 | EntryPoint v0.9 | [`0x71c413Bb5615797878ca8a0994B1A14Fe71C4071`](https://dora.plataberget.ethpandaops.io/address/0x71c413Bb5615797878ca8a0994B1A14Fe71C4071) |
-| Simple7702Account | [`0x6c1f93cd1bf9598cb4b3497c1ed3198f74e73d29`](https://dora.plataberget.ethpandaops.io/address/0x6c1f93cd1bf9598cb4b3497c1ed3198f74e73d29) |
-| MockUSDT | [`0x5068a761fed4cd8861154dbef3fde5862c551135`](https://dora.plataberget.ethpandaops.io/address/0x5068a761fed4cd8861154dbef3fde5862c551135) |
-| MuunUSDTVault (vault + paymaster) | [`0xc7fdd832dda29f96cd89245f772e23f88844d8b0`](https://dora.plataberget.ethpandaops.io/address/0xc7fdd832dda29f96cd89245f772e23f88844d8b0) |
+| Simple7702Account | [`0xdd67D8EDb660FFa8d6F438Ed75aF66762f06664d`](https://dora.plataberget.ethpandaops.io/address/0xdd67D8EDb660FFa8d6F438Ed75aF66762f06664d) |
+| MockUSDT | [`0xFe82c60D4ced8cc14E9F63e7f721785f509E8B77`](https://dora.plataberget.ethpandaops.io/address/0xFe82c60D4ced8cc14E9F63e7f721785f509E8B77) |
+| MuunUSDTVault (vault + paymaster) | [`0xc50CF870bBdB092CEE5d3675cd82e83df5839964`](https://dora.plataberget.ethpandaops.io/address/0xc50CF870bBdB092CEE5d3675cd82e83df5839964) |
 
 ## Results
 
 | Path | Step | gasUsed | UserOp actual gas | Blocks to confirm | Approx. chain inclusion |
 |---|---|---:|---:|---:|---:|
-| Happy | lock | 157377 | n/a | 2 | 11.142 |
-| Happy | claimBySig | 70016 | n/a | 1 | 8.128 |
-| Recovery | lock | 157377 | n/a | 1 | 5.268 |
-| Recovery | 7702+4337 claimSelf | 480029 | 332127 | 1 | 7.8 |
+| Happy | lock | 157220 | n/a | 2 | 13.845 |
+| Happy | claimBySig | 167927 | n/a | 1 | 9.586 |
+| Recovery | lock | 157220 | n/a | 1 | 5.685 |
+| Recovery | 7702+4337 claimSelf | 577886 | 420185 | 1 | 6.007 |
 
-- Happy path gas: **227393** (lock + claimBySig)
-- Escape-hatch outer gas: **637406** (lock + sponsored 7702/4337 claimSelf)
-- Recovery UserOperation actual gas cost: **1140108977849112 wei** (**0.001140108977849112 ETH**)
+- Happy path gas: **325147** (lock + claimBySig)
+- Escape-hatch outer gas: **735106** (lock + sponsored 7702/4337 claimSelf)
+- Recovery UserOperation actual gas cost: **1227302543173270 wei** (**0.00122730254317327 ETH**)
 - EMERGENCY_EXIT_COST reserved per in-flight swap: **35000000000000000 wei** (**0.035 ETH**), over an exit gas envelope of **700000**
-- Sponsored cost as a share of the reserved budget: **3.3%**
+- Sponsored cost as a share of the reserved budget: **3.5%**
 - Happy lock-confirmation to claim-confirmation interval: **12 seconds**
-- Happy-path recipient token slot before this run: **already initialized (non-zero balance)**
+- Happy-path recipient token slot before this run: **new (zero balance)**
 
 Transactions:
 
-- Happy lock: [`0xa0014b344df7837aa17f87337042a2212c8811e0dc1a5867a3b0e76f6657ba76`](https://dora.plataberget.ethpandaops.io/tx/0xa0014b344df7837aa17f87337042a2212c8811e0dc1a5867a3b0e76f6657ba76)
-- Happy claim: [`0xc02c9824d156d27f0f51a80d6712bbe7a262f598a699ecc3f8f685dcb991207c`](https://dora.plataberget.ethpandaops.io/tx/0xc02c9824d156d27f0f51a80d6712bbe7a262f598a699ecc3f8f685dcb991207c)
-- Recovery lock: [`0x4e09495e84a4170590f8ecb5006f6a4c07389a1ea787f65787bb2dc3df36729d`](https://dora.plataberget.ethpandaops.io/tx/0x4e09495e84a4170590f8ecb5006f6a4c07389a1ea787f65787bb2dc3df36729d)
-- Recovery `handleOps`: [`0x2244adba8fbed3c9335572c357f99c3e60d9b16f1e828a8b9d82b3192c5a0fcf`](https://dora.plataberget.ethpandaops.io/tx/0x2244adba8fbed3c9335572c357f99c3e60d9b16f1e828a8b9d82b3192c5a0fcf)
-- Recovery UserOperation hash: `0xc639682160fb5185237b7e713c9cc22706c9152202c2575c97bd2b278253ef01`
+- Happy lock: [`0x17e7840d3992cc418835d48a1b9c93b5fcc56c7356b4b4db8ba03688b34b5588`](https://dora.plataberget.ethpandaops.io/tx/0x17e7840d3992cc418835d48a1b9c93b5fcc56c7356b4b4db8ba03688b34b5588)
+- Happy claim: [`0xf7fa374dbe4516c7810c7f702edeb31e88332b82a3fac140f0b2eaac2e8b5334`](https://dora.plataberget.ethpandaops.io/tx/0xf7fa374dbe4516c7810c7f702edeb31e88332b82a3fac140f0b2eaac2e8b5334)
+- Recovery lock: [`0x2b754fce24fc5c066e8e6e99bcc185b8c245e5cf13347c2757a5e5d1c627b6a8`](https://dora.plataberget.ethpandaops.io/tx/0x2b754fce24fc5c066e8e6e99bcc185b8c245e5cf13347c2757a5e5d1c627b6a8)
+- Recovery `handleOps`: [`0x139052b7fa97f4554daa1a3cc289568dacaff67ee29f2d4e6360a8e1b84557d0`](https://dora.plataberget.ethpandaops.io/tx/0x139052b7fa97f4554daa1a3cc289568dacaff67ee29f2d4e6360a8e1b84557d0)
+- Recovery UserOperation hash: `0x97f97325a1b17beec0379750de0deca74e7ba7c47929e7c7b36dc4ab275a6523`
 
 ## The funding guarantee
 
-Produced by `npm run verify:eth` against the live deployment.
+Produced by the guarantee verification run against the live deployment.
 
 | Property | Result |
 |---|---|
-| `lock` fails closed when the exit budget does not exist | reverted `SponsorshipUnderfunded` at 0.069999999999999999 ETH backing, one wei below the 0.07 ETH required |
-| One paid top-up funds every live exit after the owner goes silent | 2 swaps locked with the deposit at 0.03381992873998037 ETH; a third party's single `topUp` raised it to 0.07 ETH against 0.07 ETH required |
-| The repair is self-motivating | the caller netted **0.005 ETH** against **0.000199532541742912 ETH** of gas |
-| Reservations release without the owner | both refunded permissionlessly after expiry |
+| `lock` fails closed when the deposit cannot cover the swap | reverted `SponsorshipUnderfunded` at 0.034999999999999999 ETH, one wei short of the 0.035 ETH required |
+| Anyone can restore it | `0x702A1894BC83Da1ccF3DB5Ac5f836d8B31d1511D` credited the deposit through `EntryPoint.depositTo` and the next `lock` succeeded, with no vault code involved |
+| The budget is not extractable | the owner could not withdraw 0.000000000000000001 ETH from the deposit — reverted `SponsorshipUnderfunded` |
+| Reservations release without the owner | refunded permissionlessly by `0x702A1894BC83Da1ccF3DB5Ac5f836d8B31d1511D` after expiry |
 
-EMERGENCY_EXIT_COST `0.035 ETH`, top-up interval `120s`, bounty `0.005 ETH`.
+EMERGENCY_EXIT_COST `0.035 ETH`.
 
 Validated assertions:
 

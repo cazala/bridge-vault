@@ -21,9 +21,6 @@ abstract contract VaultTestBase is Test {
     uint256 internal constant PRIORITY_CAP = 2 gwei;
     uint256 internal constant COST = ENVELOPE * MAX_FEE;
 
-    uint256 internal constant TOPUP_INTERVAL = 1 days;
-    uint256 internal constant TOPUP_BOUNTY = 0.005 ether;
-
     uint256 internal constant VAULT_USDT = 1_000_000e6;
     uint256 internal constant AMOUNT = 10e6;
 
@@ -58,8 +55,6 @@ abstract contract VaultTestBase is Test {
         c.callGasLimitCap = CGL_CAP;
         c.paymasterVerificationGasLimitCap = PMV_CAP;
         c.maxPriorityFeePerGasCap = PRIORITY_CAP;
-        c.topUpInterval = TOPUP_INTERVAL;
-        c.topUpBounty = TOPUP_BOUNTY;
         vault = new MuunUSDTVault(c);
 
         token.mint(address(vault), VAULT_USDT);
@@ -68,22 +63,29 @@ abstract contract VaultTestBase is Test {
         vm.deal(bundler, 100 ether);
         vm.warp(1_800_000_000);
 
-        _stage(10 * COST);
+        _fundDeposit(10 * COST);
         vm.prank(owner);
         vault.addStake{ value: 1 ether }(uint32(1 days));
     }
 
     // --- helpers ---------------------------------------------------------------------------
 
-    /// Put ETH into the vault's staging balance and push it all into the EntryPoint deposit.
-    function _stage(uint256 amount) internal {
-        vm.deal(address(vault), address(vault).balance + amount);
-    }
-
+    /// Credit the vault's EntryPoint deposit. Permissionless, so no prank is needed.
     function _fundDeposit(uint256 amount) internal {
         vm.deal(owner, owner.balance + amount);
         vm.prank(owner);
         entryPoint.depositTo{ value: amount }(address(vault));
+    }
+
+    /// Set the EntryPoint deposit to an exact value. Only shrinks while nothing is in flight.
+    function _setDeposit(uint256 target) internal {
+        uint256 dep = vault.sponsorshipDeposit();
+        if (dep > target) {
+            vm.prank(owner);
+            vault.withdrawETH(payable(owner), dep - target, true);
+        } else if (dep < target) {
+            _fundDeposit(target - dep);
+        }
     }
 
     function _lock(bytes32 swapId, uint48 expiry) internal {

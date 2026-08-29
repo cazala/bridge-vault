@@ -1,21 +1,21 @@
 # Cost report
 
 What the measured gas and Energy figures cost in money, using market data from the
-trailing 30 days (2026-07-29 to 2026-08-28). Regenerate with `npm run costs`.
+trailing 30 days (2026-07-30 to 2026-08-29). Regenerate with `npm run costs`.
 
 ## Market inputs
 
 | | p10 | median | mean | p90 | range |
 |---|---:|---:|---:|---:|---:|
-| ETH / USD | $1868.62 | **$1912.27** | $2082.77 | $2481.88 | $1843.44 – $2514.97 |
-| TRX / USD | $0.327 | **$0.332** | $0.334 | $0.343 | $0.326 – $0.345 |
+| ETH / USD | $1868.62 | **$1912.27** | $2082.98 | $2481.88 | $1843.44 – $2514.97 |
+| TRX / USD | $0.327 | **$0.332** | $0.333 | $0.343 | $0.326 – $0.345 |
 
-Ethereum effective gas price, from 13,700 transactions in 40 blocks sampled evenly
+Ethereum effective gas price, from 11,355 transactions in 40 blocks sampled evenly
 across the window (per transaction: base fee plus the tip actually paid):
 
 | | p50 | p90 | p99 | mean | median base fee |
 |---|---:|---:|---:|---:|---:|
-| gwei | **0.1249** | **2.0434** | **7.3723** | 0.6640 | 0.0880 |
+| gwei | **0.1200** | **2.0424** | **3.1337** | 0.6777 | 0.0838 |
 
 **TRON has no fee market.** Energy is priced at a fixed **100 sun** and Bandwidth at
 **1000 sun/byte**, both governance-set chain parameters read from mainnet at run time.
@@ -28,11 +28,11 @@ claim time, while an Ethereum one is not.
 
 ### Ethereum, at each gas-price percentile (ETH at its 30-day median of $1912.27)
 
-| Path | Gas | @ p50 (0.125 gwei) | @ p90 (2.043 gwei) | @ p99 (7.372 gwei) |
+| Path | Gas | @ p50 (0.120 gwei) | @ p90 (2.042 gwei) | @ p99 (3.134 gwei) |
 |---|---:|---:|---:|---:|
-| Happy path (`lock` + `claimBySig`, warm recipient) | 227,393 | $0.054 | $0.889 | $3.21 |
-| Happy path (cold recipient) | 325,313 | $0.078 | $1.27 | $4.59 |
-| Emergency exit (`lock` + sponsored 7702/4337 `claimSelf`) | 637,406 | $0.152 | $2.49 | $8.99 |
+| Happy path (`lock` + `claimBySig`, warm recipient) | 227,227 | $0.052 | $0.887 | $1.36 |
+| Happy path (cold recipient) | 325,147 | $0.075 | $1.27 | $1.95 |
+| Emergency exit (`lock` + sponsored 7702/4337 `claimSelf`) | 735,106 | $0.169 | $2.87 | $4.41 |
 
 ### TRON, at each TRX-price percentile (rates fixed)
 
@@ -46,9 +46,9 @@ claim time, while an Ethereum one is not.
 
 | Path | Ethereum | TRON | |
 |---|---:|---:|---|
-| Happy path (`lock` + `claimBySig`, warm recipient) | $0.054 | $2.38 | TRON dearer by 43.7x |
-| Happy path (cold recipient) | $0.078 | $2.87 | TRON dearer by 37.0x |
-| Emergency exit | $0.152 | $2.91 | both borne by Muun, not the user |
+| Happy path (`lock` + `claimBySig`, warm recipient) | $0.052 | $2.38 | TRON dearer by 45.6x |
+| Happy path (cold recipient) | $0.075 | $2.87 | TRON dearer by 38.5x |
+| Emergency exit | $0.169 | $2.91 | both borne by Muun, not the user |
 
 In both designs the emergency exit costs the **user** nothing: on Ethereum the paymaster's
 ETH deposit pays, on TRON the sponsor's staked Energy does. The figures above are what the
@@ -57,8 +57,8 @@ sponsoring party spends.
 **At the moment, Ethereum is the cheaper chain for this** - by roughly an order of
 magnitude at median gas, which inverts the usual assumption. That is a statement about
 current gas prices, not about the designs: Ethereum's median effective gas price over the
-window was 0.125 gwei, unusually low, and it is the one number here that can move by
-59x within a day. TRON's price is fixed by governance and its cost is flat. Read the
+window was 0.120 gwei, unusually low, and it is the one number here that can move by
+26x within a day. TRON's price is fixed by governance and its cost is flat. Read the
 comparison as "Ethereum is cheaper but variable, TRON is dearer but predictable", and note
 that renting Energy (below) closes most of the gap.
 
@@ -69,9 +69,9 @@ that renting Energy (below) closes most of the gap.
    cold recipient is a Glamsterdam charge; on mainnet today that delivery is cheaper. So
    the Ethereum column is "what this would cost once Glamsterdam ships", not a quote for
    today.
-2. **Ethereum gas prices are historically low right now** - a 0.125 gwei median. The p99 of
-   7.372 gwei is 59.0x the median, and that spread is the real risk: the same swap
-   costs $0.054 or $3.21 depending on when it lands. TRON's does not move.
+2. **Ethereum gas prices are historically low right now** - a 0.120 gwei median. The p99 of
+   3.134 gwei is 26.1x the median, and that spread is the real risk: the same swap
+   costs $0.052 or $1.36 depending on when it lands. TRON's does not move.
 3. **The TRON figures above assume resources are burned outright**, which is the most
    expensive way to pay for them and not what an operator would do. Renting Energy trades
    at roughly 50-80% below the burn rate, which puts the same swaps at:

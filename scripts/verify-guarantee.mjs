@@ -1,7 +1,15 @@
-// Proves the two properties the merged vault exists to buy, against a live deployment:
-//   1. `lock` fails closed when the ETH backing the next swap's exit does not exist.
-//   2. After the owner stops acting, one permissionless, paid `topUp` funds every live exit.
-import { BaseError, ContractFunctionRevertedError, formatEther, getAddress, parseUnits } from "viem";
+// Proves the properties the funding guarantee rests on, against a live deployment:
+//   1. `lock` fails closed when the EntryPoint deposit cannot cover the swap being opened.
+//   2. Anyone can restore the vault with EntryPoint.depositTo — no vault code, no permission.
+//   3. The deposit backing live reservations cannot be withdrawn, not even by the owner.
+//   4. Expired reservations release without the owner.
+import {
+  BaseError,
+  ContractFunctionRevertedError,
+  formatEther,
+  getAddress,
+  parseUnits,
+} from "viem";
 import { generatePrivateKey, privateKeyToAccount } from "viem/accounts";
 
 import {
@@ -17,14 +25,16 @@ import {
 } from "./lib/common.mjs";
 
 const vaultAddress = getAddress(requiredEnv("VAULT_ADDRESS"));
+const entryPointAddress = getAddress(requiredEnv("ENTRY_POINT_ADDRESS"));
 const muunKey = privateKeyEnv("MUUN_PRIVATE_KEY");
-const rescuerKey = privateKeyEnv("BUNDLER_PRIVATE_KEY");
+const strangerKey = privateKeyEnv("BUNDLER_PRIVATE_KEY");
 const amount = parseUnits(process.env.AMOUNT_USDT ?? "10", 6);
 const ttl = bigintEnv("GUARANTEE_TTL_SECONDS", 200n);
 
 const { account: muun, publicClient, walletClient: muunWallet } = clients(muunKey);
-const { account: rescuer, walletClient: rescuerWallet } = clients(rescuerKey);
+const { account: stranger, walletClient: strangerWallet } = clients(strangerKey);
 const abi = await artifactAbi("MuunUSDTVault.sol", "MuunUSDTVault");
+const entryPointAbi = await artifactAbi("IEntryPoint.sol", "IEntryPoint");
 
 await assertPlataberget(publicClient);
 const read = (functionName, args = []) =>
@@ -33,141 +43,119 @@ const write = (functionName, args = [], wallet = muunWallet) =>
   sendAndMeasure(publicClient, () =>
     wallet.writeContract({ address: vaultAddress, abi, functionName, args }),
   );
+const deposit = () => read("sponsorshipDeposit");
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const backing = async () =>
-  (await publicClient.getBalance({ address: vaultAddress })) + (await read("sponsorshipDeposit"));
 
 // The devnet RPC occasionally serves state one block stale right after a receipt.
-const waitForBacking = async (expected, label) => {
+const waitForDeposit = async (expected, label) => {
   for (let i = 0; i < 20; i++) {
-    if ((await backing()) === expected) return;
-    await new Promise((r) => setTimeout(r, 1000));
+    if ((await deposit()) === expected) return;
+    await sleep(1000);
   }
-  throw new Error(`${label}: backing never reached ${expected}, last ${await backing()}`);
+  throw new Error(`${label}: deposit never reached ${expected}, last ${await deposit()}`);
+};
+
+const revertNameOf = async (fn, args, account = muun) => {
+  try {
+    await publicClient.simulateContract({ account, address: vaultAddress, abi, functionName: fn, args });
+    return null;
+  } catch (error) {
+    if (error instanceof BaseError) {
+      const revert = error.walk((e) => e instanceof ContractFunctionRevertedError);
+      return revert?.data?.errorName ?? error.shortMessage ?? "unknown";
+    }
+    return error.shortMessage ?? error.message;
+  }
 };
 
 const cost = await read("EMERGENCY_EXIT_COST");
-const interval = await read("TOPUP_INTERVAL");
-const bounty = await read("TOPUP_BOUNTY");
 if ((await read("owner")) !== muun.address) throw new Error("MUUN_PRIVATE_KEY does not own the vault");
 if ((await read("inFlight")) !== 0n) throw new Error("start from a vault with no live reservations");
 
-console.log(`EMERGENCY_EXIT_COST ${formatEther(cost)} ETH, top-up interval ${interval}s, bounty ${formatEther(bounty)} ETH`);
+const freshClaimant = () => privateKeyToAccount(generatePrivateKey()).address;
+const expiryFromNow = async () => (await publicClient.getBlock()).timestamp + ttl;
+
+console.log(`EMERGENCY_EXIT_COST ${formatEther(cost)} ETH`);
 
 // ---------------------------------------------------------------- 1. fail closed
-console.log("\n[1] lock must revert when the exit budget does not exist");
-const startingBacking = await backing();
-const keep = 2n * cost - 1n; // one wei short of what the next lock needs
-const parked = startingBacking > keep ? startingBacking - keep : 0n;
+console.log("\n[1] lock must revert when the deposit cannot cover the swap");
+const startingDeposit = await deposit();
+const parked = startingDeposit > cost - 1n ? startingDeposit - (cost - 1n) : 0n;
 if (parked > 0n) {
-  await write("withdrawETH", [muun.address, parked, false]);
-  await waitForBacking(keep, "parking ETH for the negative test");
+  await write("withdrawETH", [muun.address, parked, true]);
+  await waitForDeposit(cost - 1n, "parking the deposit");
 }
 
-let reverted = null;
-let revertedWith = null;
-try {
-  await publicClient.simulateContract({
-    account: muun,
-    address: vaultAddress,
-    abi,
-    functionName: "lock",
-    args: [freshSwapId(), privateKeyToAccount(generatePrivateKey()).address, amount, BigInt(Math.floor(Date.now() / 1000)) + ttl],
-  });
-} catch (error) {
-  reverted = error.shortMessage ?? error.message;
-  if (error instanceof BaseError) {
-    const revert = error.walk((e) => e instanceof ContractFunctionRevertedError);
-    revertedWith = revert?.data?.errorName ?? null;
+const underfunded = await revertNameOf("lock", [freshSwapId(), freshClaimant(), amount, await expiryFromNow()]);
+if (underfunded !== "SponsorshipUnderfunded") {
+  throw new Error(`lock did not fail closed: ${underfunded ?? "it succeeded"}`);
+}
+console.log(`    reverted SponsorshipUnderfunded at ${formatEther(cost - 1n)} ETH, one wei short of ${formatEther(cost)}`);
+
+// ---------------------------------------------------------------- 2. anyone can repair it
+console.log("\n[2] a third party restores it with EntryPoint.depositTo");
+await sendAndMeasure(publicClient, () =>
+  strangerWallet.writeContract({
+    address: entryPointAddress,
+    abi: entryPointAbi,
+    functionName: "depositTo",
+    args: [vaultAddress],
+    value: 1n,
+  }),
+);
+await waitForDeposit(cost, "third-party repair");
+
+const swapId = freshSwapId();
+const claimant = freshClaimant();
+const expiry = await expiryFromNow();
+await write("lock", [swapId, claimant, amount, expiry]);
+if ((await read("inFlight")) !== 1n) throw new Error("lock did not take effect");
+console.log(`    ${stranger.address} credited 1 wei; the next lock succeeded with no vault code involved`);
+
+// ---------------------------------------------------------------- 3. the budget is not extractable
+console.log("\n[3] the deposit backing a live reservation is not withdrawable");
+const surplus = (await deposit()) - (await read("requiredSponsorship"));
+const overdraw = await revertNameOf("withdrawETH", [muun.address, surplus + 1n, true]);
+if (overdraw !== "SponsorshipUnderfunded") {
+  throw new Error(`the owner could withdraw the backing: ${overdraw ?? "it succeeded"}`);
+}
+console.log(`    owner cannot take ${formatEther(surplus + 1n)} ETH; the ${formatEther(cost)} ETH budget is locked behind the reservation`);
+
+// ---------------------------------------------------------------- 4. release without the owner
+console.log("\n[4] the reservation releases without the owner");
+let now = (await publicClient.getBlock()).timestamp;
+if (now <= expiry) {
+  console.log(`    waiting for expiry (at ${expiry})...`);
+  for (let i = 0; i < 120; i++) {
+    if ((await publicClient.getBlock()).timestamp > expiry) break;
+    await sleep(5000);
   }
 }
-if (!reverted) throw new Error("lock succeeded while underfunded: the guarantee is not enforced");
-if (revertedWith !== "SponsorshipUnderfunded") {
-  throw new Error(`lock reverted for the wrong reason: ${revertedWith ?? reverted}`);
-}
-console.log(`    reverted as expected at ${formatEther(keep)} ETH backing (needs ${formatEther(2n * cost)})`);
+await write("refund", [swapId, claimant, amount, expiry], strangerWallet);
+if ((await read("inFlight")) !== 0n) throw new Error("refund did not release the counter");
+console.log(`    ${stranger.address} refunded it; inFlight back to 0`);
 
-// One wei more and the same lock is accepted, so the boundary is exactly where it is claimed.
+// restore the deposit for subsequent runs
 if (parked > 0n) {
-  await sendAndMeasure(publicClient, () => muunWallet.sendTransaction({ to: vaultAddress, value: parked }));
-  await waitForBacking(startingBacking, "restoring the staged ETH");
+  await sendAndMeasure(publicClient, () =>
+    muunWallet.writeContract({
+      address: entryPointAddress,
+      abi: entryPointAbi,
+      functionName: "depositTo",
+      args: [vaultAddress],
+      value: parked,
+    }),
+  );
 }
-console.log(`    restored backing to ${formatEther(await backing())} ETH`);
-
-// ---------------------------------------------------------------- 2. one paid top-up frees everyone
-console.log("\n[2] after the owner stops acting, one paid top-up funds every live exit");
-const n = Number(process.env.GUARANTEE_SWAPS ?? 2);
-const swaps = [];
-for (let i = 0; i < n; i++) {
-  const swapId = freshSwapId();
-  const claimant = privateKeyToAccount(generatePrivateKey()).address;
-  const expiry = BigInt(Math.floor(Date.now() / 1000)) + ttl;
-  await write("lock", [swapId, claimant, amount, expiry]);
-  swaps.push({ swapId, claimant, expiry });
-}
-const inFlight = await read("inFlight");
-if (inFlight !== BigInt(n)) throw new Error("unexpected in-flight count");
-const depositBeforeRescue = await read("sponsorshipDeposit");
-console.log(`    locked ${n} swaps; deposit is ${formatEther(depositBeforeRescue)} ETH, owner never topped up`);
-
-// Muun goes silent: no more locks, so the heartbeat goes stale.
-const heartbeat = await read("heartbeat");
-const dueAt = heartbeat + interval;
-console.log(`    waiting for the heartbeat to go stale (due at ${dueAt})...`);
-for (let i = 0; i < 120; i++) {
-  const { timestamp } = await publicClient.getBlock();
-  if (timestamp > dueAt) break;
-  await sleep(5000);
-}
-if ((await publicClient.getBlock()).timestamp <= dueAt) throw new Error("heartbeat never went stale");
-
-const rescuerBefore = await publicClient.getBalance({ address: rescuer.address });
-const rescue = await write("topUp", [], rescuerWallet);
-const rescuerAfter = await publicClient.getBalance({ address: rescuer.address });
-const rescueGas = rescue.receipt.gasUsed * (rescue.receipt.effectiveGasPrice ?? 0n);
-const netToRescuer = rescuerAfter - rescuerBefore + rescueGas;
-
-const depositAfterRescue = await read("sponsorshipDeposit");
-const required = await read("requiredSponsorship");
-if (depositAfterRescue < required) {
-  throw new Error(`one top-up left the deposit short: ${depositAfterRescue} < ${required}`);
-}
-if (netToRescuer !== bounty) throw new Error(`rescuer was not paid the bounty: ${netToRescuer}`);
-console.log(`    a third party topped up: deposit ${formatEther(depositAfterRescue)} ETH >= required ${formatEther(required)} ETH`);
-console.log(`    rescuer netted ${formatEther(netToRescuer)} ETH (gas ${formatEther(rescueGas)} ETH)`);
-
-// ---------------------------------------------------------------- cleanup, permissionlessly
-console.log("\n[3] releasing the reservations with permissionless refunds");
-const latestExpiry = swaps.reduce((m, s) => (s.expiry > m ? s.expiry : m), 0n);
-console.log(`    waiting for the reservations to expire (at ${latestExpiry})...`);
-for (let i = 0; i < 120; i++) {
-  const { timestamp } = await publicClient.getBlock();
-  if (timestamp > latestExpiry) break;
-  await sleep(5000);
-}
-for (const s of swaps) {
-  await write("refund", [s.swapId, s.claimant, amount, s.expiry], rescuerWallet);
-}
-if ((await read("inFlight")) !== 0n) throw new Error("refunds did not release the counter");
-console.log("    all reservations released by a non-owner");
 
 const reportPath = await writeReport("eth-guarantee.json", {
   network: "Platåberget Glamsterdam",
   chainId: await publicClient.getChainId(),
   vault: vaultAddress,
   emergencyExitCost: cost,
-  topUpInterval: interval,
-  topUpBounty: bounty,
-  lockFailsClosed: { backingAtRevert: keep, requiredForNextLock: 2n * cost, revertedWith },
-  singleTopUpFreesEveryone: {
-    swapsLocked: n,
-    depositBeforeRescue,
-    depositAfterRescue,
-    requiredSponsorship: required,
-    rescuer: rescuer.address,
-    rescuerNetGain: netToRescuer,
-    rescueGasCost: rescueGas,
-  },
-  permissionlessRefund: true,
+  lockFailsClosed: { depositAtRevert: cost - 1n, requiredForNextLock: cost, revertedWith: underfunded },
+  anyoneCanRestore: { by: stranger.address, viaEntryPointDepositTo: true, nextLockSucceeded: true },
+  backingNotWithdrawable: { attempted: surplus + 1n, revertedWith: overdraw },
+  permissionlessRefund: { by: stranger.address },
 });
 console.log(`\nAll guarantee checks passed: ${reportPath}`);

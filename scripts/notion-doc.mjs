@@ -63,8 +63,8 @@ const derepo = [
   [/ Regenerate with `npm run costs`\./, ""],
   [/Produced by `npm run verify:eth` against the live deployment\./,
    "Produced by the guarantee verification run against the live deployment."],
-  [/`npm run verify:eth` exercises the three properties the merge exists to buy, against the live\ndeployment; the results are reproduced in\n`reports\/ETH_GAS_REPORT\.md`\./,
-   "A dedicated verification run exercises the three properties the merge exists to buy,\nagainst the live deployment; its results are in the appendix."],
+  [/`npm run verify:eth` exercises the properties the guarantee rests on, against the live deployment;\nthe results are reproduced in `reports\/ETH_GAS_REPORT\.md`\./,
+   "A dedicated verification run exercises the properties the guarantee rests on, against the\nlive deployment; its results are in the appendix."],
   [/^\*Generated file: `reports\/[A-Z_]+\.md`\.\*\n\n/gm, ""],
 ];
 const stripRepoRefs = (text) => derepo.reduce((acc, [p, r]) => acc.replace(p, r), text);

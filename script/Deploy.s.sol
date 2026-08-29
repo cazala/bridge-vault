@@ -59,13 +59,14 @@ contract Deploy is Script {
 
         token.mint(address(vault), vaultLiquidity);
 
-        uint256 vaultEth = vm.envOr("INITIAL_VAULT_ETH", uint256(0.5 ether));
+        // depositTo is permissionless, so the deposit is funded straight from the deployer
+        // broadcast. This is the account the EntryPoint debits when it sponsors an exit.
+        uint256 sponsorship = vm.envOr("INITIAL_SPONSORSHIP_DEPOSIT", uint256(0.5 ether));
         require(
-            vaultEth >= 2 * vault.EMERGENCY_EXIT_COST(),
-            "INITIAL_VAULT_ETH must cover one swap plus the standing top-up reserve"
+            sponsorship >= vault.EMERGENCY_EXIT_COST(),
+            "INITIAL_SPONSORSHIP_DEPOSIT must cover at least one emergency exit"
         );
-        (bool funded,) = payable(address(vault)).call{ value: vaultEth }("");
-        require(funded, "staging the vault with ETH failed");
+        entryPoint.depositTo{ value: sponsorship }(address(vault));
 
         vm.stopBroadcast();
 
@@ -85,7 +86,6 @@ contract Deploy is Script {
         console2.log("Vault mUSDT liquidity", vaultLiquidity);
         console2.log("EMERGENCY_EXIT_COST (wei)", vault.EMERGENCY_EXIT_COST());
         console2.log("EXIT_GAS_ENVELOPE", vault.EXIT_GAS_ENVELOPE());
-        console2.log("Vault ETH balance", address(vault).balance);
         console2.log("EntryPoint deposit", vault.sponsorshipDeposit());
         console2.log("Stake", stakeAmount);
     }
@@ -111,8 +111,6 @@ contract Deploy is Script {
             vm.envOr("PAYMASTER_VERIFICATION_GAS_LIMIT_CAP", uint256(100_000));
         c.maxPriorityFeePerGasCap = vm.envOr("MAX_PRIORITY_FEE_PER_GAS_CAP", uint256(2 gwei));
 
-        c.topUpInterval = vm.envOr("TOPUP_INTERVAL", uint256(3600));
-        c.topUpBounty = vm.envOr("TOPUP_BOUNTY", uint256(0.005 ether));
     }
 
     function _requireCompatibleV09EntryPoint(address candidate) private view {

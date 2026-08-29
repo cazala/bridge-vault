@@ -31,26 +31,27 @@ Generated reports, one per chain, written to separate files:
 
 | Path | Step | Gas used | UserOp actual gas |
 |---|---|---:|---:|
-| Happy | `lock` | 157,377 | n/a |
-| Happy | `claimBySig` (warm recipient) | 70,016 | n/a |
-| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 480,029 | 332,127 |
+| Happy | `lock` | 157,220 | n/a |
+| Happy | `claimBySig` (cold recipient) | 167,927 | n/a |
+| Recovery | EIP-7702 + ERC-4337 `claimSelf` | 577,886 | 420,185 |
 
-Happy-path total into an initialized recipient balance: **227,393 gas**; into a fresh one,
-**325,313**, the difference being the `97,920` Glamsterdam state-growth charge for the
+Happy-path total into a fresh recipient balance: **325,147 gas**; into an initialized one,
+**227,227**, the difference being the `97,920` Glamsterdam state-growth charge for the
 recipient's first token balance. The emergency claimant held **0 ETH before and after**, and
-EntryPoint charged the vault **0.00114 ETH** — 3.3% of the 0.035 ETH reserved for that exit.
+EntryPoint charged the vault **0.00123 ETH** — 3.5% of the 0.035 ETH reserved for that exit.
 
-`lock` costs `9,514` gas more than before the vault absorbed the paymaster. That is the
-EntryPoint deposit read that enforces the funding guarantee; the in-flight counter and the
-top-up heartbeat are free, sharing the storage word `lock` already writes.
+`lock` costs `9,357` gas more than before the vault absorbed the paymaster. That is the
+EntryPoint deposit read that enforces the funding guarantee; the in-flight counter is free,
+sharing the storage word `lock` already writes.
 
 ### The funding guarantee
 
-The vault holds the USDT *and* the ETH, and is its own ERC-4337 paymaster. `lock` reverts
-unless the ETH to sponsor that swap's emergency exit is already present, and no ETH path can
-then remove it. `npm run verify:eth` checks this against a live deployment: `lock` fails closed
-one wei below the requirement, and after the owner goes silent a single permissionless `topUp`
-— paid a bounty, so it does not rely on goodwill — funds every remaining exit.
+The vault holds the USDT and is its own ERC-4337 paymaster; its sponsorship lives in the
+EntryPoint deposit, which is the account the EntryPoint actually debits. `lock` reverts unless
+that deposit already covers the swap's emergency exit. Anyone may credit it with
+`EntryPoint.depositTo(vault)`; only a gated vault function can remove from it. `npm run verify:eth`
+checks this against a live deployment: `lock` fails closed one wei below the requirement, a
+stranger can restore it, and the owner cannot withdraw the budget behind a live reservation.
 
 ### TRON, in energy
 

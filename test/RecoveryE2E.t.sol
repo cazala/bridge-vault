@@ -59,8 +59,6 @@ contract RecoveryE2ETest is VaultTestBase {
         bytes32 swapId = bytes32("a");
         uint48 expiry = _defaultExpiry();
         _lock(swapId, expiry);
-        vm.prank(owner);
-        vault.topUp();
 
         vm.deal(claimant, 0);
         uint256 depositBefore = vault.sponsorshipDeposit();
@@ -87,8 +85,6 @@ contract RecoveryE2ETest is VaultTestBase {
         bytes32 swapId = bytes32("a");
         uint48 expiry = _defaultExpiry();
         _lock(swapId, expiry);
-        vm.prank(owner);
-        vault.topUp();
 
         PackedUserOperation memory op = _sign(_op(swapId, expiry), claimantKey);
         vm.warp(uint256(expiry) + 1);
@@ -112,8 +108,6 @@ contract RecoveryE2ETest is VaultTestBase {
         bytes32 swapId = bytes32("a");
         uint48 expiry = _defaultExpiry();
         _lock(swapId, expiry);
-        vm.prank(owner);
-        vault.topUp();
 
         MaliciousDelegate evil = new MaliciousDelegate();
         vm.signAndAttachDelegation(address(evil), claimantKey);
@@ -142,8 +136,6 @@ contract RecoveryE2ETest is VaultTestBase {
         bytes32 swapId = bytes32("a");
         uint48 expiry = _defaultExpiry();
         _lock(swapId, expiry);
-        vm.prank(owner);
-        vault.topUp();
 
         uint256 depositBefore = vault.sponsorshipDeposit();
 
@@ -195,7 +187,6 @@ contract RecoveryE2ETest is VaultTestBase {
         vm.startPrank(owner);
         vault.lock(swapA, claimant, AMOUNT, expiry);
         vault.lock(swapB, other, AMOUNT, expiry);
-        vault.topUp();
         vm.stopPrank();
 
         assertGe(vault.sponsorshipDeposit(), 2 * COST);
@@ -231,8 +222,6 @@ contract RecoveryE2ETest is VaultTestBase {
         bytes32 swapId = bytes32("a");
         uint48 expiry = _defaultExpiry();
         _lock(swapId, expiry);
-        vm.prank(owner);
-        vault.topUp();
 
         uint256 depositBefore = vault.sponsorshipDeposit();
 

@@ -18,8 +18,6 @@ contract PaymasterValidationTest is VaultTestBase {
         super.setUp();
         expiry = _defaultExpiry();
         _lock(swapId, expiry);
-        vm.prank(owner);
-        vault.topUp();
         vm.signAndAttachDelegation(address(accountImpl), claimantKey);
     }
 

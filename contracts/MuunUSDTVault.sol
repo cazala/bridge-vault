@@ -16,10 +16,11 @@ import { _packValidationData, SIG_VALIDATION_FAILED } from "account-abstraction/
 /// @notice Prefunded USDT vault for adaptor-signature atomic swaps, which is also the ERC-4337
 ///         paymaster that sponsors its own emergency exits.
 ///
-/// @dev The contract holds USDT and ETH. `lock` refuses to open a swap unless the ETH needed to
-///      sponsor that swap's emergency exit is already held by the contract, and every ETH exit
-///      path is gated so it cannot be withdrawn out from under a live reservation. Entering a
-///      swap is therefore proof that its emergency exit is funded.
+/// @dev The contract holds the USDT; its sponsorship lives in the EntryPoint deposit, which is
+///      the account the EntryPoint actually debits. `lock` refuses to open a swap unless that
+///      deposit already covers the swap's emergency exit, and the deposit cannot be withdrawn out
+///      from under a live reservation. Entering a swap is therefore proof that its emergency exit
+///      is funded. Anyone may credit the deposit with `EntryPoint.depositTo(vault)`.
 contract MuunUSDTVault is IPaymaster {
     using SafeERC20 for IERC20;
 
@@ -42,8 +43,6 @@ contract MuunUSDTVault is IPaymaster {
     error NotStaked();
     error SponsorshipUnderfunded(uint256 required, uint256 available);
     error SponsorshipInUse(uint256 inFlight);
-    error TopUpNotDue(uint256 dueAt);
-    error NothingToTopUp();
     error InsufficientEth();
     error EthTransferFailed();
     error UnsupportedCall();
@@ -62,8 +61,6 @@ contract MuunUSDTVault is IPaymaster {
     );
     event Refunded(bytes32 indexed swapId, address indexed claimant, uint256 amount);
 
-    event ToppedUp(address indexed caller, uint256 moved, uint256 depositAfter);
-    event TopUpRewarded(address indexed caller, uint256 bounty);
     event EthWithdrawn(address indexed to, uint256 amount, bool fromDeposit);
     event SponsorshipUsed(bytes32 indexed swapId, address indexed claimant);
 
@@ -81,12 +78,10 @@ contract MuunUSDTVault is IPaymaster {
 
     /// bits [127:0]   reserved USDT + 1  (kept non-zero so the slot is never re-created)
     /// bits [191:128] live reservation count
-    /// bits [239:192] heartbeat: timestamp of the last `lock`
+    /// bits [255:192] reserved; do not repurpose
     uint256 private constant RESERVED_MASK = type(uint128).max;
     uint256 private constant INFLIGHT_MASK = type(uint64).max;
-    uint256 private constant HEARTBEAT_MASK = type(uint48).max;
     uint256 private constant INFLIGHT_SHIFT = 128;
-    uint256 private constant HEARTBEAT_SHIFT = 192;
 
     // --- exit call shape --------------------------------------------------------------------
 
@@ -118,8 +113,6 @@ contract MuunUSDTVault is IPaymaster {
         uint256 callGasLimitCap;
         uint256 paymasterVerificationGasLimitCap;
         uint256 maxPriorityFeePerGasCap;
-        uint256 topUpInterval;
-        uint256 topUpBounty;
     }
 
     IERC20 public immutable token;
@@ -139,9 +132,6 @@ contract MuunUSDTVault is IPaymaster {
     uint256 public immutable CALL_GAS_LIMIT_CAP;
     uint256 public immutable PAYMASTER_VERIFICATION_GAS_LIMIT_CAP;
     uint256 public immutable MAX_PRIORITY_FEE_PER_GAS_CAP;
-
-    uint256 public immutable TOPUP_INTERVAL;
-    uint256 public immutable TOPUP_BOUNTY;
 
     // --- state ------------------------------------------------------------------------------
 
@@ -163,7 +153,7 @@ contract MuunUSDTVault is IPaymaster {
         uint256 envelope = c.preVerificationGasCap + c.verificationGasLimitCap
             + c.callGasLimitCap + c.paymasterVerificationGasLimitCap;
         uint256 cost = envelope * c.maxSponsoredFeePerGas;
-        if (envelope == 0 || cost == 0 || c.topUpBounty > cost) revert InvalidConfig();
+        if (envelope == 0 || cost == 0) revert InvalidConfig();
 
         token = IERC20(c.token);
         owner = c.owner;
@@ -179,9 +169,6 @@ contract MuunUSDTVault is IPaymaster {
         CALL_GAS_LIMIT_CAP = c.callGasLimitCap;
         PAYMASTER_VERIFICATION_GAS_LIMIT_CAP = c.paymasterVerificationGasLimitCap;
         MAX_PRIORITY_FEE_PER_GAS_CAP = c.maxPriorityFeePerGasCap;
-
-        TOPUP_INTERVAL = c.topUpInterval;
-        TOPUP_BOUNTY = c.topUpBounty;
     }
 
     modifier onlyOwner() {
@@ -199,11 +186,6 @@ contract MuunUSDTVault is IPaymaster {
 
     function inFlight() public view returns (uint256) {
         return (_reserves >> INFLIGHT_SHIFT) & INFLIGHT_MASK;
-    }
-
-    /// @notice Timestamp of the last `lock`. Its staleness is what opens the paid `topUp` path.
-    function heartbeat() public view returns (uint256) {
-        return (_reserves >> HEARTBEAT_SHIFT) & HEARTBEAT_MASK;
     }
 
     function freeLiquidity() public view returns (uint256) {
@@ -268,15 +250,13 @@ contract MuunUSDTVault is IPaymaster {
         IStakeManager.DepositInfo memory info = entryPoint.getDepositInfo(address(this));
         if (!info.staked) revert NotStaked();
 
-        // One budget for the new swap, plus the standing reserve that pays for a permissionless
-        // `topUp` after this contract's owner stops acting.
-        uint256 required = (nextInFlight + 1) * EMERGENCY_EXIT_COST;
-        uint256 available = address(this).balance + info.deposit;
-        if (available < required) revert SponsorshipUnderfunded(required, available);
+        // One budget per live reservation, this one included. The EntryPoint debits the deposit
+        // and nothing else, so the deposit is the only quantity worth testing here.
+        uint256 required = nextInFlight * EMERGENCY_EXIT_COST;
+        if (info.deposit < required) revert SponsorshipUnderfunded(required, info.deposit);
 
         reservations[swapId] = reservationCommitment(claimant, amount, expiry);
-        _reserves = nextReservedPlusOne | (nextInFlight << INFLIGHT_SHIFT)
-            | (uint256(uint48(block.timestamp)) << HEARTBEAT_SHIFT);
+        _reserves = nextReservedPlusOne | (nextInFlight << INFLIGHT_SHIFT);
 
         emit Locked(swapId, claimant, amount, expiry);
     }
@@ -362,51 +342,17 @@ contract MuunUSDTVault is IPaymaster {
         // Checked arithmetic doubles as an assertion that the counters cannot underflow.
         uint256 nextReservedPlusOne = (packed & RESERVED_MASK) - amount;
         uint256 nextInFlight = ((packed >> INFLIGHT_SHIFT) & INFLIGHT_MASK) - 1;
-        _reserves = nextReservedPlusOne | (nextInFlight << INFLIGHT_SHIFT)
-            | (packed & (HEARTBEAT_MASK << HEARTBEAT_SHIFT));
+        _reserves = nextReservedPlusOne | (nextInFlight << INFLIGHT_SHIFT);
     }
 
     // --- ETH ---------------------------------------------------------------------------------
 
-    /// @notice Move staged ETH into the EntryPoint deposit until it covers every live
-    ///         reservation. No-op when already covered.
+    /// @notice Withdraw ETH. The EntryPoint deposit backs the live reservations and is gated;
+    ///         the contract's own balance backs nothing and is not.
     ///
-    /// @dev The owner may call this at any time for free. Anyone else may call it once the
-    ///      heartbeat has gone stale, and is paid `TOPUP_BOUNTY` — but only if the call actually
-    ///      moved ETH, and only out of the standing reserve, never out of a reservation's budget.
-    function topUp() external payable {
-        uint256 required = requiredSponsorship();
-        uint256 have = entryPoint.balanceOf(address(this));
-
-        uint256 moved;
-        if (have < required) {
-            uint256 gap = required - have;
-            uint256 bal = address(this).balance;
-            moved = gap < bal ? gap : bal;
-        }
-        if (moved != 0) {
-            entryPoint.depositTo{ value: moved }(address(this));
-            have += moved;
-        }
-        emit ToppedUp(msg.sender, moved, have);
-
-        if (msg.sender == owner) return;
-
-        uint256 dueAt = heartbeat() + TOPUP_INTERVAL;
-        if (block.timestamp <= dueAt) revert TopUpNotDue(dueAt);
-        if (moved == 0) revert NothingToTopUp();
-
-        uint256 bounty = TOPUP_BOUNTY;
-        if (address(this).balance + have < required + bounty) {
-            revert SponsorshipUnderfunded(required + bounty, address(this).balance + have);
-        }
-
-        (bool ok,) = msg.sender.call{ value: bounty }("");
-        if (!ok) revert EthTransferFailed();
-        emit TopUpRewarded(msg.sender, bounty);
-    }
-
-    /// @notice Withdraw ETH that is not backing a live reservation, from either pool.
+    /// @dev The two pools are checked independently. A combined check would let the deposit be
+    ///      drained while the plain balance covered the requirement, which is exactly the state
+    ///      the guarantee forbids.
     function withdrawETH(address payable to, uint256 amount, bool fromDeposit)
         external
         onlyOwner
@@ -414,19 +360,14 @@ contract MuunUSDTVault is IPaymaster {
         if (to == address(0)) revert ZeroAddress();
         if (amount == 0) revert ZeroAmount();
 
-        uint256 bal = address(this).balance;
-        uint256 dep = entryPoint.balanceOf(address(this));
-        uint256 total = bal + dep;
-        uint256 required = requiredSponsorship();
-        if (total < amount || total - amount < required) {
-            revert SponsorshipUnderfunded(required, total < amount ? 0 : total - amount);
-        }
-
         if (fromDeposit) {
+            uint256 dep = entryPoint.balanceOf(address(this));
+            uint256 required = requiredSponsorship();
             if (dep < amount) revert InsufficientEth();
+            if (dep - amount < required) revert SponsorshipUnderfunded(required, dep - amount);
             entryPoint.withdrawTo(to, amount);
         } else {
-            if (bal < amount) revert InsufficientEth();
+            if (address(this).balance < amount) revert InsufficientEth();
             (bool ok,) = to.call{ value: amount }("");
             if (!ok) revert EthTransferFailed();
         }
